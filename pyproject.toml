@@ -7,26 +7,27 @@ authors = [
     { name = "Yixian Lu", email = "mclouc@gmail.com" },
 ]
 dependencies = [
-    "lightning>=2.5.0,<3.0.0",
-    "torchmetrics>=1.6.0",
-    "hydra-core>=1.3.2",
+    "lightning>=2.6.6,<3.0.0",
+    "torchmetrics>=1.9.0",
+    "hydra-core>=1.3.8",
     "hydra-colorlog>=1.2.0",
-    "hydra-optuna-sweeper>=1.2.0",
-    "scipy>=1.15.0",
-    "numpy>=2.0.0",
-    "scikit-learn>=1.5.0",
-    "nnAudio>=0.3.2",
-    "librosa>=0.10.2",
-    "pandas>=2.2.0",
-    "einops>=0.8.0",
+    "hydra-optuna-sweeper>=1.3.0",
+    "scipy>=1.18.1",
+    "numpy>=2.5.5",
+    "scikit-learn>=1.10.0",
+    "nnAudio>=0.3.4",
+    "librosa>=1.0.1",
+    "soundfile>=0.14.0",
+    "pandas>=3.1.2",
+    "einops>=0.8.2",
     "rootutils>=1.0.7",
 ]
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.12,<3.14"
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
@@ -35,43 +36,63 @@ packages = ["src"]
 [project.optional-dependencies]
 # PyTorch/CUDA specific extras
 cpu = [
-    "torch>=2.8.0",
-    "torchaudio>=2.8.0",
+    "torch>=2.15.0",
+    "torchaudio>=2.11.1",
 ]
 cu126 = [
-    "torch>=2.8.0",
-    "torchaudio>=2.8.0",
-    "xformers",
-    "deepspeed",
+    "torch>=2.14.1",
+    "torchaudio>=2.11.0",
+    "xformers>=0.0.36",
+    "mslk>=1.1.1",
+    "deepspeed>=0.20.2",
 ]
 cu128 = [
-    "torch>=2.8.0",
-    "torchaudio>=2.8.0",
-    "xformers",
-    "deepspeed",
+    "torch>=2.11.0",
+    "torchaudio>=2.11.0",
+    "xformers>=0.0.36",
+    "mslk>=1.1.1",
+    "deepspeed>=0.20.2",
+]
+cu132 = [
+    "torch>=2.15.0",
+    "torchaudio>=2.11.1",
+    "xformers>=0.0.36",
+    "mslk>=1.4.0",
+    "deepspeed>=0.20.2",
+]
+cu134 = [
+    "torch>=2.15.0",
+    "torchaudio>=2.11.1",
+    "xformers>=0.0.36",
+    "mslk>=1.4.0",
+    "deepspeed>=0.20.2",
 ]
 
-integration = ["rootutils", "autoroot", "sh"]
+integration = [
+    "rootutils>=1.0.7",
+    "autoroot>=1.0.1",
+    "sh>=2.4.0",
+]
 toolbox = [
-    "pre-commit",
-    "transformers",
-    "tqdm",
-    "pydmd",
-    "torch-dct",
-    "polars>=1.0.0",
-    "xlstm>=2.0.0",
+    "pre-commit>=4.7.0",
+    "transformers>=5.27.0",
+    "tqdm>=4.70.1",
+    "pydmd>=2025.8.1",
+    "torch-dct>=0.1.6",
+    "polars>=2.2.0",
+    "xlstm>=2.0.6",
 ]
 logging = [
-    "wandb",
+    "wandb>=0.31.3",
 ]
 
 [dependency-groups]
-lint = ["ruff>=0.15.0"]
-test = ["pytest>=8.0.0"]
-doc = ["pdoc>=15.0.0"]
-type = ["basedpyright>=1.30.0"]
-notebook = ["jupyter", "jupyterlab"]
-plot = ["matplotlib", "seaborn"]
+lint = ["ruff>=0.17.6"]
+test = ["pytest>=9.2.0"]
+doc = ["pdoc>=16.0.0"]
+type = ["basedpyright>=1.40.2"]
+notebook = ["jupyter>=1.1.1", "jupyterlab>=4.6.7"]
+plot = ["matplotlib>=3.11.2", "seaborn>=0.13.2"]
 dev = [
     { include-group = "lint" },
     { include-group = "test" },
@@ -84,6 +105,8 @@ conflicts = [
         { extra = "cpu" },
         { extra = "cu126" },
         { extra = "cu128" },
+        { extra = "cu132" },
+        { extra = "cu134" },
     ],
 ]
 
@@ -92,6 +115,8 @@ torch = [
     { index = "pytorch-cpu", extra = "cpu" },
     { index = "pytorch-cu126", extra = "cu126" },
     { index = "pytorch-cu128", extra = "cu128" },
+    { index = "pytorch-cu132", extra = "cu132" },
+    { index = "pytorch-cu134", extra = "cu134" },
 ]
 torchaudio = [
     { index = "pytorch-cpu", extra = "cpu" },
@@ -101,6 +126,14 @@ torchaudio = [
 xformers = [
     { index = "pytorch-cu126", extra = "cu126" },
     { index = "pytorch-cu128", extra = "cu128" },
+    { index = "pytorch-cu132", extra = "cu132" },
+    { index = "pytorch-cu134", extra = "cu134" },
+]
+mslk = [
+    { index = "pytorch-cu126", extra = "cu126" },
+    { index = "pytorch-cu128", extra = "cu128" },
+    { index = "pytorch-cu132", extra = "cu132" },
+    { index = "pytorch-cu134", extra = "cu134" },
 ]
 
 [[tool.uv.index]]
@@ -118,6 +151,16 @@ name = "pytorch-cu128"
 url = "https://download.pytorch.org/whl/cu128"
 explicit = true
 
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu134"
+url = "https://download.pytorch.org/whl/cu134"
+explicit = true
+
 [tool.basedpyright]
 pythonVersion = "3.12"
 venvPath = "."
@@ -133,7 +176,7 @@ reportMissingModuleSource = false
 extend-exclude = ["/data", "/logs"]
 indent-width = 4
 line-length = 88
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "C4", "UP", "SIM"]

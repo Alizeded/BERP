@@ -20,7 +20,7 @@ The implementation of Blind Estimator of Room Parameters (BERP) is Pytorch-based
 
 ### Pre-requisites
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) (Python 3.11 or 3.12 is managed automatically by `uv`):
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) (Python 3.12 or 3.13 is managed automatically by `uv`):
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -33,17 +33,18 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 git clone https://github.com/Alizeded/BERP
 cd BERP
 
-# install dependencies with CUDA 12.8 (also supports cu126 and cpu)
-uv sync --extra cu128 --extra toolbox --extra logging --extra integration
+# install dependencies with CUDA 13.4 (also supports cu132, cu128, cu126, and cpu)
+uv sync --extra cu134 --extra toolbox --extra logging --extra integration
 
-# or install with CUDA 12.6
+# or install with CUDA 13.2 or CUDA 12.6
+uv sync --extra cu132 --extra toolbox --extra logging --extra integration
 uv sync --extra cu126 --extra toolbox --extra logging --extra integration
 
 # or CPU-only
 uv sync --extra cpu --extra toolbox --extra logging --extra integration
 
 # install development, linting, and type-checking tools (ruff, pytest, basedpyright)
-uv sync --extra cu128 --group dev
+uv sync --extra cu134 --group dev
 ```
 
 ### Linting, type checking, and tests
