@@ -45,7 +45,7 @@ def calculate_total_audio_length(dataset_path):
                     progress.update(task, advance=1, filename=file)
                     file_path = os.path.join(root, file)
                     audio, fs = torchaudio.load(file_path)
-                    audio_length = librosa.get_duration(y=audio, sr=fs)
+                    audio_length = librosa.get_duration(y=audio.numpy(), sr=fs)
                     total_length += audio_length
 
         total_length_hours = total_length / 3600

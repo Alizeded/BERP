@@ -33,7 +33,7 @@ def match_room_and_distance(dict_data, real_rir_manifest: pd.DataFrame, seed=42)
         ).round(0)
         distRcv_norm = real_rir_manifest.iloc[i]["distRcv_norm"]
 
-        matched_room_cases = [case for case in dict_data[roomID].values()]
+        matched_room_cases = list(dict_data[roomID].values())
 
         distRcvs = [case["distRcv"] for case in matched_room_cases]
 
@@ -90,7 +90,6 @@ def match_room_and_distance(dict_data, real_rir_manifest: pd.DataFrame, seed=42)
 
 
 if __name__ == "__main__":
-
     sim_rir_dict = sim_rir_dict.RoomCases().generate_room_cb()
     train_rir_manifest = pd.read_csv("./data/noiseReverbSpeech/train_manifest_RIR.csv")
 

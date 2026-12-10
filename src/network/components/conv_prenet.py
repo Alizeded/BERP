@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -62,7 +64,7 @@ conv_feature_layers = [
 class ConvFeatureExtractionModel(nn.Module):
     def __init__(
         self,
-        conv_layers: list[tuple[int, int, int]] = conv_feature_layers,
+        conv_layers: Sequence[Sequence[int]] = conv_feature_layers,
         dropout: float = 0.0,
         mode: str = "default",
         conv_bias: bool = False,
@@ -87,9 +89,9 @@ class ConvFeatureExtractionModel(nn.Module):
                 nn.init.kaiming_normal_(conv.weight)
                 return conv
 
-            assert (
-                is_layer_norm and is_group_norm
-            ) is False, "layer norm and group norm are exclusive"
+            assert (is_layer_norm and is_group_norm) is False, (
+                "layer norm and group norm are exclusive"
+            )
 
             if is_layer_norm:
                 return nn.Sequential(

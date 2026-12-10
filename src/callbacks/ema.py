@@ -16,13 +16,13 @@ import copy
 import os
 import threading
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, cast
 
 import pytorch_lightning as pl
 import torch
+from lightning_fabric.utilities.exceptions import MisconfigurationException
+from lightning_utilities.core.rank_zero import rank_zero_info
 from pytorch_lightning import Callback
-from pytorch_lightning.utilities.exceptions import MisconfigurationException
-from pytorch_lightning.utilities.rank_zero import rank_zero_info
 
 
 class EMA(Callback):
@@ -127,6 +127,7 @@ class EMA(Callback):
             yield
         finally:
             for optimizer in trainer.optimizers:
+                assert isinstance(optimizer, EMAOptimizer)
                 optimizer.save_original_optimizer_state = False
 
     def on_load_checkpoint(
@@ -147,15 +148,16 @@ class EMA(Callback):
             and checkpoint_callback is not None
             and "NeMo" in type(checkpoint_callback).__name__
         ):
-            ext = checkpoint_callback.FILE_EXTENSION
-            if ckpt_path.endswith(f"-EMA{ext}"):
+            ext: str = cast(Any, checkpoint_callback).FILE_EXTENSION
+            ckpt_path_str = str(ckpt_path)
+            if ckpt_path_str.endswith(f"-EMA{ext}"):
                 rank_zero_info(
                     "loading EMA based weights. "
                     "The callback will treat the loaded EMA weights as the main weights"
                     " and create a new EMA copy when training."
                 )
                 return
-            ema_path = ckpt_path.replace(ext, f"-EMA{ext}")
+            ema_path = ckpt_path_str.replace(ext, f"-EMA{ext}")
             if os.path.exists(ema_path):
                 ema_state_dict = torch.load(ema_path, map_location=torch.device("cpu"))
 
@@ -171,8 +173,8 @@ class EMA(Callback):
 
 @torch.no_grad()
 def ema_update(ema_model_tuple, current_model_tuple, decay):
-    torch._foreach_mul_(ema_model_tuple, decay)
-    torch._foreach_add_(
+    torch._foreach_mul_(ema_model_tuple, decay)  # pyright: ignore[reportPrivateImportUsage]
+    torch._foreach_add_(  # pyright: ignore[reportPrivateImportUsage]
         ema_model_tuple,
         current_model_tuple,
         alpha=(1.0 - decay),
@@ -277,7 +279,9 @@ class EMAOptimizer(torch.optim.Optimizer):
             getattr(self.optimizer, "_step_supports_amp_scaling", False)
             and grad_scaler is not None
         ):
-            loss = self.optimizer.step(closure=closure, grad_scaler=grad_scaler)
+            loss = cast(Any, self.optimizer).step(
+                closure=closure, grad_scaler=grad_scaler
+            )
         else:
             loss = self.optimizer.step(closure)
 

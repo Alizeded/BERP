@@ -1,5 +1,3 @@
-from typing import Optional
-
 import scipy.signal as signal
 import torch
 import torch.nn as nn
@@ -19,26 +17,29 @@ class ButterWorthFilter(nn.Module):
     TE: "TPE" for the temporal power envelope, "TAE" for the temporal amplitude envelope
     """
 
-    def __init__(self, fs: int = 16000, fc: Optional[int] = 128):
+    def __init__(self, fs: int = 16000, fc: int | None = 128):
         self.fc = fc
         self.fs = fs
 
     def lpf(self):
+        if self.fc is None:
+            raise ValueError("fc must not be None.")
         if self.fc <= 200:
             N = 6
         elif self.fc > 200 and self.fc <= 700:
             N = 9
         else:
             N = 12
-        Bd, Ad = signal.butter(N, Wn=self.fc, btype="lowpass", fs=self.fs, output="ba")
-        Bd, Ad = torch.as_tensor(Bd), torch.as_tensor(Ad)
+        result = signal.butter(N, Wn=self.fc, btype="lowpass", fs=self.fs, output="ba")
+        assert isinstance(result, tuple)
+        Bd, Ad = torch.as_tensor(result[0]), torch.as_tensor(result[1])
 
         return Bd, Ad
 
 
 class TemporalEnvelope(nn.Module):
     def __init__(
-        self, dim: int, fs: int = 16000, mode: str = "envelope", fc: Optional[int] = 128
+        self, dim: int, fs: int = 16000, mode: str = "envelope", fc: int | None = 128
     ):
         super().__init__()
         self.fc = fc
@@ -122,7 +123,7 @@ class HilbertTransform(nn.Module):
             h[1 : (N + 1) // 2] = 2
 
         if x.dim() > 1:
-            ind = [None] * x.dim()
+            ind: list[slice | None] = [None] * x.dim()
             ind[self.axis] = slice(None)
             h = h[tuple(ind)]
 

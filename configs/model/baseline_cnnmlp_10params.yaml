@@ -1,0 +1,28 @@
+_target_: src.network.multi_task_regressor.MultiTaskRegressorModule
+
+targets:
+  - sti
+  - alcons
+  - tr
+  - edt
+  - c80
+  - c50
+  - d50
+  - ts
+  - volume
+  - dist_src
+
+adapter:
+  _target_: src.network.task_adapters.GaussianNLLAdapter
+
+net:
+  _target_: src.network.models.baselineCNNMLP.EnsembleCNNMLP
+  n_fft_spectrogram: 1024
+  hop_length_spectrogram: 512
+  freq_bins: 769
+  ch_out: 20
+
+optimizer:
+  _target_: torch.optim.Adam
+  _partial_: true
+  lr: 1e-3

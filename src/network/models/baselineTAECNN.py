@@ -1,8 +1,5 @@
-from typing import Optional
-
 import torch
 import torch.nn as nn
-from torchaudio.transforms import Resample
 
 from src.utils.envelope import TemporalEnvelope
 
@@ -12,9 +9,9 @@ class TAECNN(nn.Module):
         self,
         ch_in: int = 1,
         ch_out: int = 2,
-        max_length_sec: Optional[int] = 20,
-        fs: Optional[int] = 16000,
-        fc: Optional[int] = 20,
+        max_length_sec: int | None = 20,
+        fs: int = 16000,
+        fc: int | None = 20,
         dropout_prob: float = 0.4,
     ):
         super().__init__()

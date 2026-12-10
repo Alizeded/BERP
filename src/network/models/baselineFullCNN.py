@@ -1,5 +1,3 @@
-from typing import Optional
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -32,11 +30,11 @@ class FullCNN(nn.Module):
         self,
         ch_in: int = 1,
         ch_out: int = 2,
-        n_fft_gammatone: Optional[int] = 384,  # for gammatone prenet
-        n_bins_gammatone: Optional[int] = 128,
-        hop_length_gammatone: Optional[int] = 192,
-        dropout_prob: Optional[float] = 0.5,
-        dist_src_est: Optional[bool] = False,
+        n_fft_gammatone: int = 384,  # for gammatone prenet
+        n_bins_gammatone: int = 128,
+        hop_length_gammatone: int = 192,
+        dropout_prob: float = 0.5,
+        dist_src_est: bool = False,
     ):
         super().__init__()
 

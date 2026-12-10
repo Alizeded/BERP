@@ -1,6 +1,5 @@
 import math
 from collections.abc import Callable
-from typing import Optional
 
 import torch
 import torch.distributed as dist
@@ -34,18 +33,18 @@ class AdEMAMixDistributedShampoo(Optimizer):
         eps: float = 1e-8,
         weight_decay: float = 0,
         alpha: float = 5.0,
-        T_alpha_beta3: Optional[int] = None,
+        T_alpha_beta3: int | None = None,
         shampoo_decay: float = 0.9,
     ):
-        if not 0.0 <= lr:
+        if not lr >= 0.0:
             raise ValueError(f"Invalid learning rate: {lr}")
-        if not 0.0 <= eps:
+        if not eps >= 0.0:
             raise ValueError(f"Invalid epsilon value: {eps}")
         if len(betas) != 3:
             raise ValueError(f"Invalid betas length: {len(betas)}, expected 3.")
         if not all(0.0 <= beta < 1.0 for beta in betas):
             raise ValueError(f"Invalid betas: {betas}. Each beta must be in [0, 1).")
-        if not 0.0 <= weight_decay:
+        if not weight_decay >= 0.0:
             raise ValueError(f"Invalid weight_decay value: {weight_decay}")
         if not 0.0 <= shampoo_decay < 1.0:
             raise ValueError(
@@ -67,7 +66,7 @@ class AdEMAMixDistributedShampoo(Optimizer):
         super().__setstate__(state)
 
     @torch.no_grad()
-    def step(self, closure: Optional[Callable[[], float]] = None) -> Optional[float]:
+    def step(self, closure: Callable[[], float] | None = None) -> float | None:
         """
         Performs a single optimization step.
 
@@ -239,7 +238,7 @@ class AdEMAMixDistributedShampoo(Optimizer):
         beta2: float,
         beta3: float,
         alpha: float,
-        T_alpha_beta3: Optional[int],
+        T_alpha_beta3: int | None,
         lr: float,
         weight_decay: float,
         eps: float,

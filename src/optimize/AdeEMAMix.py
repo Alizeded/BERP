@@ -15,15 +15,15 @@ class AdEMAMix(Optimizer):
         alpha=5.0,
         T_alpha_beta3=None,
     ):
-        if not 0.0 <= lr:
+        if not lr >= 0.0:
             raise ValueError(f"Invalid learning rate: {lr}")
-        if not 0.0 <= eps:
+        if not eps >= 0.0:
             raise ValueError(f"Invalid epsilon value: {eps}")
         assert len(betas) == 3, f"Invalid beta parameters: {betas}, expected 3"
-        assert all(
-            0.0 <= beta < 1.0 for beta in betas
-        ), f"Invalid beta parameters: {betas}"
-        if not 0.0 <= weight_decay:
+        assert all(0.0 <= beta < 1.0 for beta in betas), (
+            f"Invalid beta parameters: {betas}"
+        )
+        if not weight_decay >= 0.0:
             raise ValueError(f"Invalid weight_decay value: {weight_decay}")
 
         defaults = {

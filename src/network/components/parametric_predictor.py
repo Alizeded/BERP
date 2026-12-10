@@ -1,15 +1,11 @@
 import torch
 import torch.nn as nn
 
-# ---------------------------- Convolutional layer norm --------------------
-
 
 class ConvLayerNorm(nn.Module):
-    """
-    Layer Normalization Module.
-    """
+    """Channel-first Layer Normalization module for 1D convolutional stacks."""
 
-    def __init__(self, ch_out: int):
+    def __init__(self, ch_out: int) -> None:
         super().__init__()
         self.layer_norm = nn.LayerNorm(ch_out, eps=1e-8)
 
@@ -20,22 +16,8 @@ class ConvLayerNorm(nn.Module):
         return x
 
 
-# ----------------------------- Parametric Predictor ----------------------------- #
 class ParametricPredictor(nn.Module):
-    """
-    Room Parametric Predictor Module to output predicted Parametric parameters.
-
-    Parameters:
-        in_dim: int
-            number of input dimensions
-        num_layers: int
-            number of layers
-        num_channels: int
-            number of channels
-        kernel_size: int
-            kernel size
-        dropout_prob: float
-    """
+    """Convolutional predictor head for frame-level room parameter estimation."""
 
     def __init__(
         self,
@@ -45,7 +27,7 @@ class ParametricPredictor(nn.Module):
         num_channels: int = 384,
         kernel_size: int = 3,
         dropout_prob: float = 0.5,
-    ):
+    ) -> None:
         super().__init__()
         self.conv = nn.ModuleList()
         for layer in range(num_layers):
@@ -90,17 +72,61 @@ class ParametricPredictor(nn.Module):
 
         self.linear = nn.Linear(num_channels, out_dim)
 
+    def compute_output_lengths(self, input_lengths: torch.Tensor) -> torch.Tensor:
+        """Compute per-sample sequence lengths after the conv predictor stack."""
+        lengths = input_lengths.to(torch.long)
+        for seq in self.conv:
+            for mod in seq.modules():
+                if isinstance(mod, nn.Conv1d):
+                    k = (
+                        mod.kernel_size[0]
+                        if isinstance(mod.kernel_size, tuple)
+                        else int(mod.kernel_size)
+                    )
+                    s = (
+                        mod.stride[0]
+                        if isinstance(mod.stride, tuple)
+                        else int(mod.stride)
+                    )
+                    p = mod.padding[0] if isinstance(mod.padding, tuple) else 0
+                    d = (
+                        mod.dilation[0]
+                        if isinstance(mod.dilation, tuple)
+                        else int(mod.dilation)
+                    )
+                    lengths = (
+                        torch.div(
+                            lengths + 2 * p - d * (k - 1) - 1,
+                            s,
+                            rounding_mode="floor",
+                        )
+                        + 1
+                    )
+        return lengths.clamp(min=0)
+
+    def compute_output_padding_mask(
+        self, padding_mask: torch.Tensor | None, output_len: int
+    ) -> torch.Tensor | None:
+        """Downsample a ``[B, T_in]`` padding mask (``True`` = padded) to ``[B, output_len]``."""
+        if padding_mask is None or not padding_mask.any():
+            return None
+
+        input_lengths = (~padding_mask.bool()).long().sum(dim=-1)
+        output_lengths = self.compute_output_lengths(input_lengths).clamp(
+            min=0, max=output_len
+        )
+        positions = torch.arange(output_len, device=padding_mask.device).unsqueeze(0)
+        out_mask = positions >= output_lengths.unsqueeze(1)
+        if not out_mask.any():
+            return None
+        return out_mask
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Inputs:
-            x: [batch, len, in_dim]
-        Returns:
-            [batch, len]
-        """
+        """Predict frame-level parameters from ``[B, T, in_dim]`` encoder features."""
         x = x.permute(0, 2, 1)  # [batch, len, ch] -> [batch, ch, len]
         for layer in self.conv:
             x = layer(x)  # [batch, ch, len]
 
-        x = self.linear(x.permute(0, 2, 1))  # [batch, ch, len] -> [batch, len, 1]
+        x = self.linear(x.permute(0, 2, 1))  # [batch, ch, len] -> [batch, len, out_dim]
 
-        return x.squeeze(-1)  # [batch, len] or [batch, len, 2]
+        return x.squeeze(-1)  # [batch, len] or [batch, len, out_dim]

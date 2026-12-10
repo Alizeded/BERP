@@ -1,0 +1,42 @@
+_target_: src.network.multi_task_regressor.MultiTaskRegressorModule
+
+targets:
+  - sti
+  - alcons
+  - tr
+  - edt
+  - c80
+  - c50
+  - d50
+  - ts
+  - volume
+  - dist_src
+
+adapter:
+  _target_: src.network.task_adapters.UtterancePointAdapter
+  loss_type: mse
+
+net:
+  _target_: src.network.models.baselineREnet.REnet
+  ch_out: 10
+  ch_H: 64
+  depth: 5
+  kernel_size: [3, 2]
+  stride: [2, 1]
+  n_fft_spectrogram: 320
+  hop_length_spectrogram: 160
+  freq_bins: 192
+  dist_src_est: true
+
+optimizer:
+  _target_: torch.optim.Adam
+  _partial_: true
+  lr: 1e-3
+
+scheduler:
+  _target_: torch.optim.lr_scheduler.ReduceLROnPlateau
+  _partial_: true
+  mode: min
+  factor: 0.5
+  patience: 3
+  min_lr: 1e-8

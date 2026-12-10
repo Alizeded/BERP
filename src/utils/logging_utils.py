@@ -23,6 +23,8 @@ def log_hyperparameters(object_dict: dict[str, Any]) -> None:
     hparams = {}
 
     cfg = OmegaConf.to_container(object_dict["cfg"])
+    if not isinstance(cfg, dict):
+        raise TypeError("Expected `cfg` to convert to a dict.")
     model = object_dict["model"]
     trainer = object_dict["trainer"]
 

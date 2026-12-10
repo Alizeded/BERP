@@ -1,5 +1,6 @@
 # Data preparation for occupant level estimation
 import os
+from typing import Any, cast
 
 import pandas as pd
 import rootutils
@@ -10,7 +11,7 @@ from tqdm import tqdm
 rootutils.setup_root(__file__, indicator=".project-root", pythonpath=True)
 
 # Data preparation for occupant level estimation
-vad_model, vad_utils = torch.hub.load(
+vad_model, vad_utils = cast(Any, torch.hub.load)(
     repo_or_dir="snakers4/silero-vad",
     model="silero_vad",
     force_reload=True,
@@ -45,8 +46,9 @@ librispeech_info = pd.read_csv("./data/LibriSpeech/LibriSpeech_label.csv")
 
 speech_timestamps_all = []
 for i in tqdm(range(len(librispeech_info))):
-    audio, fs = torchaudio.load(librispeech_info["filename"][i])
-    filename_info = librispeech_info["filename"][i].split("/")[-1].split(".")[0]
+    filename = str(librispeech_info["filename"][i])
+    audio, fs = torchaudio.load(filename)
+    filename_info = filename.split("/")[-1].split(".")[0]
     masked = masking_generator(audio, fs)
     masked = masked.to(dtype=torch.int8)
     after_vad_path = "./data/LibriSpeech/mask"

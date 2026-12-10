@@ -1,5 +1,4 @@
 import math
-from typing import Optional
 
 import torch
 import torch.nn as nn
@@ -8,9 +7,9 @@ import xformers.ops as xops  # type: ignore[import]
 from einops import rearrange
 from torch import Tensor
 
+from . import positional_encoding as _positional_encoding
 from .positional_encoding import (
     XPOS,
-    ConditionalPositionEncoding,
     RotaryPositionEncoding,
 )
 
@@ -80,9 +79,9 @@ class RotaryPositionMultiHeadedAttention(nn.Module):
         super().__init__()
         self.embed_dim = embed_dim
         self.nums_heads = nums_heads
-        assert (
-            embed_dim % nums_heads == 0
-        ), "embed_dim should be divisible by nums_heads"
+        assert embed_dim % nums_heads == 0, (
+            "embed_dim should be divisible by nums_heads"
+        )
         self.dim_per_head = embed_dim // nums_heads
         self.dropout_prob = dropout_prob
         self.temperature = math.sqrt(self.dim_per_head)
@@ -115,7 +114,7 @@ class RotaryPositionMultiHeadedAttention(nn.Module):
         query: Tensor,
         key: Tensor,
         value: Tensor,
-        key_padding_mask: Optional[Tensor] = None,
+        key_padding_mask: Tensor | None = None,
         offset: int = 0,
     ):
         """Forward pass.
@@ -271,8 +270,11 @@ class XposMultiHeadedAttention(nn.Module):
         attn_weights = F.softmax(attn_weights, dim=-1, dtype=torch.float32).type_as(
             attn_weights
         )
-        if self.dropout_module is not None:
-            attn_probs = self.dropout_module(attn_weights)
+        attn_probs = (
+            self.dropout_module(attn_weights)
+            if self.dropout_module is not None
+            else attn_weights
+        )
 
         attn = torch.bmm(attn_probs, v)
         attn = rearrange(attn, "(b h) l d -> b l (h d)", h=self.num_heads)
@@ -284,8 +286,8 @@ class XposMultiHeadedAttention(nn.Module):
         query: Tensor,
         key: Tensor,
         value: Tensor,
-        key_padding_mask: Optional[Tensor],
-        attn_mask: Optional[Tensor] = None,
+        key_padding_mask: Tensor | None,
+        attn_mask: Tensor | None = None,
         offset=0,
     ):
         """Forward pass.
@@ -359,15 +361,15 @@ class RelPositionMultiHeadedAttention(nn.Module):
         self,
         embed_dim: int,
         nums_heads: int,
-        kv_dim: Optional[int] = None,
-        num_key_value_heads: Optional[int] = None,
+        kv_dim: int | None = None,
+        num_key_value_heads: int | None = None,
         dropout_prob: float = 0.1,
         group_query_attn: bool = False,
     ):
         super().__init__()
-        assert (
-            embed_dim % nums_heads == 0
-        ), "embed_dim should be divisible by nums_heads"
+        assert embed_dim % nums_heads == 0, (
+            "embed_dim should be divisible by nums_heads"
+        )
 
         self.embed_dim = embed_dim
         self.dim_per_head = embed_dim // nums_heads
@@ -453,8 +455,8 @@ class RelPositionMultiHeadedAttention(nn.Module):
         key: Tensor,
         value: Tensor,
         pos_embed: Tensor,
-        key_padding_mask: Optional[Tensor],
-        attn_mask: Optional[Tensor] = None,
+        key_padding_mask: Tensor | None,
+        attn_mask: Tensor | None = None,
     ) -> Tensor:
         """Forward pass.
 
@@ -535,9 +537,9 @@ class RelPositionMultiHeadedAttention(nn.Module):
         query: Tensor,
         key: Tensor,
         value: Tensor,
-        key_padding_mask: Optional[Tensor],
-        attn_mask: Optional[Tensor] = None,
-        softmax_scale: Optional[float] = None,
+        key_padding_mask: Tensor | None,
+        attn_mask: Tensor | None = None,
+        softmax_scale: float | None = None,
     ) -> Tensor:
         if key_padding_mask is not None:
             # [btz, kv_seq_len] -> [btz, 1, 1, kv_seq_len]
@@ -563,16 +565,19 @@ class RelPositionMultiHeadedAttention(nn.Module):
             v = v.expand(q.size())
 
             # broadcast key_padding_mask to the number of query groups
-            mask = (
-                mask.unsqueeze(2)
-                .expand(-1, -1, self.num_query_groups, -1, -1)
-                .logical_not()
-            )  # [btz, H, kv_seq_len] -> [btz, H, G, 1, kv_seq_len]
+            if mask is not None:
+                mask = (
+                    mask.unsqueeze(2)
+                    .expand(-1, -1, self.num_query_groups, -1, -1)
+                    .logical_not()
+                )  # [btz, H, kv_seq_len] -> [btz, H, G, 1, kv_seq_len]
 
-            # materialize as -inf
-            mask_ = torch.zeros_like(mask, device=query.device).masked_fill(
-                mask, float("-inf")
-            )
+                # materialize as -inf
+                mask_ = torch.zeros_like(mask, device=query.device).masked_fill(
+                    mask, float("-inf")
+                )
+            else:
+                mask_ = None
 
             attn_output = xops.memory_efficient_attention(
                 query=q,
@@ -586,9 +591,12 @@ class RelPositionMultiHeadedAttention(nn.Module):
 
         else:
             # materialize mask as -inf
-            mask_ = torch.zeros_like(mask, device=query.device).masked_fill_(
-                mask, float("-inf")
-            )
+            if mask is not None:
+                mask_ = torch.zeros_like(mask, device=query.device).masked_fill_(
+                    mask, float("-inf")
+                )
+            else:
+                mask_ = None
 
             attn_output = xops.memory_efficient_attention(
                 query=query,
@@ -600,7 +608,6 @@ class RelPositionMultiHeadedAttention(nn.Module):
             )  # [btz, kv_seq_len, H, head_dim]
 
         return attn_output
-
 
 
 class ConditionalMultiHeadedAttention(nn.Module):
@@ -624,17 +631,17 @@ class ConditionalMultiHeadedAttention(nn.Module):
         self,
         embed_dim: int,
         nums_heads: int,
-        kv_dim: Optional[int] = None,
-        num_key_value_heads: Optional[int] = None,
+        kv_dim: int | None = None,
+        num_key_value_heads: int | None = None,
         dropout_prob: float = 0.1,
         cope_max_enc_len: int = 10000,
         group_query_attn: bool = False,
     ):
         super().__init__()
 
-        assert (
-            embed_dim % nums_heads == 0
-        ), "embed_dim should be divisible by nums_heads"
+        assert embed_dim % nums_heads == 0, (
+            "embed_dim should be divisible by nums_heads"
+        )
 
         if num_key_value_heads is not None:
             if nums_heads < num_key_value_heads:
@@ -649,6 +656,7 @@ class ConditionalMultiHeadedAttention(nn.Module):
 
         self.embed_dim = embed_dim
         self.nums_heads = nums_heads
+        self.dim_per_head = embed_dim // nums_heads
         self.temperature = math.sqrt(self.dim_per_head)
 
         if dropout_prob > 0.0:
@@ -697,7 +705,13 @@ class ConditionalMultiHeadedAttention(nn.Module):
         self.out_proj = nn.Linear(embed_dim, embed_dim, bias=True)
         self.dropout = nn.Dropout(dropout_prob)
 
-        self.cope = ConditionalPositionEncoding(
+        cope_cls = getattr(_positional_encoding, "ConditionalPositionEncoding", None)
+        if cope_cls is None:
+            raise ImportError(
+                "ConditionalPositionEncoding is not defined in "
+                "src.network.components.positional_encoding"
+            )
+        self.cope: nn.Module = cope_cls(
             head_dim=head_dim,
             max_len=cope_max_enc_len,
         )
@@ -714,8 +728,8 @@ class ConditionalMultiHeadedAttention(nn.Module):
         query: Tensor,
         key: Tensor,
         value: Tensor,
-        key_padding_mask: Optional[Tensor] = None,
-        attn_mask: Optional[Tensor] = None,
+        key_padding_mask: Tensor | None = None,
+        attn_mask: Tensor | None = None,
     ):
         """Forward pass.
 
@@ -760,8 +774,8 @@ class ConditionalMultiHeadedAttention(nn.Module):
         query: Tensor,
         key: Tensor,
         value: Tensor,
-        key_padding_mask: Optional[Tensor],
-        attn_mask: Optional[Tensor] = None,
+        key_padding_mask: Tensor | None,
+        attn_mask: Tensor | None = None,
     ) -> Tensor:
         """Forward pass for attention.
 
@@ -803,16 +817,14 @@ class ConditionalMultiHeadedAttention(nn.Module):
         query: Tensor,
         key: Tensor,
         value: Tensor,
-        key_padding_mask: Optional[Tensor],
-        attn_mask: Optional[Tensor] = None,
+        key_padding_mask: Tensor | None,
+        attn_mask: Tensor | None = None,
     ) -> Tensor:
         q, k, v = query, key, value
         btz, q_n_heads, q_seq_len, _ = q.size()
         _, _, _, kv_seq_len = k.size()
 
-        score = (
-            torch.einsum("b h i d, b h d j -> b h i j", q, k) / self.temperature
-        )
+        score = torch.einsum("b h i d, b h d j -> b h i j", q, k) / self.temperature
 
         if attn_mask is not None and key_padding_mask is not None:
             mask = key_padding_mask.unsqueeze(1).unsqueeze(2)  # [btz, 1, 1, kv_seq_len]
@@ -853,8 +865,8 @@ class ConditionalMultiHeadedAttention(nn.Module):
         query: Tensor,
         key: Tensor,
         value: Tensor,
-        key_padding_mask: Optional[Tensor],
-        attn_mask: Optional[Tensor] = None,
+        key_padding_mask: Tensor | None,
+        attn_mask: Tensor | None = None,
     ) -> Tensor:
         """Forward pass for group query attention.
 
@@ -874,20 +886,20 @@ class ConditionalMultiHeadedAttention(nn.Module):
         _, k_n_heads, k_head_dim, k_seq_len = key.size()
         _, v_n_heads, v_seq_len, v_head_dim = value.size()
 
-        assert (
-            q_head_dim == k_head_dim == v_head_dim
-        ), "head dim of query, key, value should be the same"
+        assert q_head_dim == k_head_dim == v_head_dim, (
+            "head dim of query, key, value should be the same"
+        )
 
-        assert (
-            k_n_heads == v_n_heads == self.num_key_value_heads
-        ), "key and value should have the same number of heads"
+        assert k_n_heads == v_n_heads == self.num_key_value_heads, (
+            "key and value should have the same number of heads"
+        )
 
         q = rearrange(query, "b (g h) t d -> b g h t d", g=self.num_query_groups)
 
         # calculate the similarity score with broadcasted bias for group query attention
-        similarity = torch.einsum(
-            "b g h i d, b h d j -> b g h i j", q, key
-        ) / self.temperature
+        similarity = (
+            torch.einsum("b g h i d, b h d j -> b g h i j", q, key) / self.temperature
+        )
 
         if attn_mask is not None and key_padding_mask is not None:
             mask = rearrange(

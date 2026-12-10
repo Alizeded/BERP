@@ -1,0 +1,58 @@
+_target_: src.network.multi_task_regressor.MultiTaskRegressorModule
+
+targets:
+  - sti
+  - alcons
+  - tr
+  - edt
+  - c80
+  - c50
+  - d50
+  - ts
+  - volume
+  - dist_src
+
+net:
+  _target_: src.network.models.room_parameter_estimator.RoomParameterEstimator
+  targets: ${..targets}
+  ch_in: 128
+  ch_out: 1
+  num_layers: 8
+  num_heads: 8
+  embed_dim: 512
+  ch_scale: 4
+  dropout_prob: 0.1
+  feat_type: mfcc
+  decoder_type: linear
+  num_layers_decoder: 3
+  num_channels_decoder: 384
+  kernel_size_decoder: 3
+  dropout_decoder: 0.5
+
+optimizer:
+  _target_: torch.optim.RAdam
+  _partial_: true
+  lr: 1e-4
+  betas: [0.9, 0.98]
+  eps: 1e-8
+  weight_decay: 1e-6
+
+scheduler:
+  _target_: torch.optim.lr_scheduler.CosineAnnealingLR
+  _partial_: true
+
+optim_cfg:
+  T_max: 300
+  eta_min: 1e-8
+
+target_weights:
+  sti: 1.0
+  alcons: 1.0
+  tr: 1.0
+  edt: 1.0
+  c80: 1.0
+  c50: 1.0
+  d50: 1.0
+  ts: 1.0
+  volume: 1.0
+  dist_src: 1.0

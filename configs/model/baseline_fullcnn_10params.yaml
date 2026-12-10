@@ -1,0 +1,32 @@
+_target_: src.network.multi_task_regressor.MultiTaskRegressorModule
+
+targets:
+  - sti
+  - alcons
+  - tr
+  - edt
+  - c80
+  - c50
+  - d50
+  - ts
+  - volume
+  - dist_src
+
+adapter:
+  _target_: src.network.task_adapters.UtterancePointAdapter
+  loss_type: mse
+
+net:
+  _target_: src.network.models.baselineFullCNN.FullCNN
+  ch_in: 1
+  ch_out: 10
+  n_fft_gammatone: 384
+  n_bins_gammatone: 128
+  hop_length_gammatone: 192
+  dropout_prob: 0.5
+  dist_src_est: false
+
+optimizer:
+  _target_: torch.optim.Adam
+  _partial_: true
+  lr: 1e-3

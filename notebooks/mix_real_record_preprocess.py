@@ -1,21 +1,22 @@
+import argparse
 import os
 import random
 from pathlib import Path
 
 import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd  # type: ignore
 import seaborn as sns
-import torch  # type: ignore
 
-from src.preprocessing.RIRutils import checkfolder_BUT
+from src.preprocessing.corpora.but import checkfolder_BUT
 
-# Assuming src.utils.unitary_linear_norm and src.preprocessing.RIRutils are in PYTHONPATH
+# Assuming src.utils.unitary_linear_norm and src.preprocessing.corpora are in PYTHONPATH
 # or in the correct relative path.
-from src.utils.unitary_linear_norm import unitary_norm
 
 
-def main():
+def main(
+    path_retrans_base: str = "./data/Librispeech_test_clean_retransmission",
+    path_rir_base: str = "./data/BUT_ReverbDB",
+):
     # Normalize the RAPs
     # Read the manifest file for synthetic data
     train_manifest_alt_path = "./data/noiseReverbSpeech/train_manifest_alt.csv"
@@ -281,10 +282,6 @@ def main():
 
     # Iteration through retransmission data
     print("\nStarting retransmission data iteration (exploratory)...")
-    path_retrans_base = (
-        "/home/lucianius/Data/Datasets/Librispeech_test_clean_retransmission"
-    )
-    path_rir_base = "/home/lucianius/Data/Datasets/BUT_ReverbDB"
 
     if os.path.exists(path_retrans_base) and os.path.exists(path_rir_base):
         num_files_retrans = 10
@@ -347,8 +344,9 @@ def main():
                             continue
 
                         selected_audio_paths = retrans_matching_files[
-                            file_batch_counter
-                            * num_files_retrans : (file_batch_counter + 1)
+                            file_batch_counter * num_files_retrans : (
+                                file_batch_counter + 1
+                            )
                             * num_files_retrans
                         ]
                         if (
@@ -370,4 +368,12 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--retrans-path",
+        type=str,
+        default="./data/Librispeech_test_clean_retransmission",
+    )
+    parser.add_argument("--rir-path", type=str, default="./data/BUT_ReverbDB")
+    args = parser.parse_args()
+    main(path_retrans_base=args.retrans_path, path_rir_base=args.rir_path)

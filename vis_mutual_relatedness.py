@@ -54,21 +54,23 @@ def plot_correlation_matrix(
     custom_cmap = LinearSegmentedColormap.from_list("custom", color_themes[color_theme])
 
     # 創建熱圖
+    tick_labels = "auto" if labels is None else labels
     ax = sns.heatmap(
         correlation_values,
         cmap=custom_cmap,
         square=True,
-        xticklabels=labels,
-        yticklabels=labels,
+        xticklabels=tick_labels,
+        yticklabels=tick_labels,
         cbar_kws={"label": "Weak corr.               Strong corr.", "ticks": []},
         # mask=mask,
         ax=ax,
     )
 
     cbar = ax.collections[0].colorbar
-    cbar.set_label(
-        "Weak corr.               Strong corr.", size=26
-    )  # 在這裡設置字體大小
+    if cbar is not None:
+        cbar.set_label(
+            "Weak corr.               Strong corr.", size=26
+        )  # 在這裡設置字體大小
 
     # 在創建熱圖後添加以下代碼
     # 添加外邊框

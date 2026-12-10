@@ -5,6 +5,5 @@ defaults:
   - csv
   # - mlflow
   # - neptune
-  - clearml
   - tensorboard
   - wandb

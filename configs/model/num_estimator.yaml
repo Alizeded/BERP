@@ -1,0 +1,30 @@
+_target_: src.network.numEstimator_module.numEstimatorModule
+
+optimizer:
+  _target_: torch.optim.RAdam
+  _partial_: true
+  lr: 2e-4
+  betas: [0.9, 0.98]
+  eps: 1e-8
+  weight_decay: 1e-6
+
+scheduler:
+  _target_: src.optimize.scheduler.tri_stage_lr_scheduler.TriStageLRScheduler
+  _partial_: true
+
+optim_cfg:
+  init_lr: 1e-6
+  peak_lr: 2e-4
+  final_lr_scale: 0.1
+  smooth_window: 64
+
+net:
+  _target_: src.network.models.numEstimator.NumOccEstimator
+  ch_in: 128
+  ch_out: 18
+  num_layers: 8
+  num_heads: 8
+  embed_dim: 512
+  ch_scale: 4
+  dropout_prob: 0.1
+  feat_type: mfcc

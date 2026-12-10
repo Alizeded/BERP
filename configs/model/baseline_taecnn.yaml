@@ -1,0 +1,27 @@
+_target_: src.network.multi_task_regressor.MultiTaskRegressorModule
+
+targets:
+  - Th
+  - Tt
+
+adapter:
+  _target_: src.network.task_adapters.UtterancePointAdapter
+  loss_type: mse
+
+net:
+  _target_: src.network.models.baselineTAECNN.TAECNN
+  ch_in: 1
+  ch_out: 2
+  max_length_sec: 20
+  fs: 16000
+  fc: 20
+  dropout_prob: 0.4
+
+optimizer:
+  _target_: torch.optim.RMSprop
+  _partial_: true
+  lr: 1e-3
+
+target_weights:
+  Th: 0.4
+  Tt: 0.6

@@ -1,13 +1,12 @@
 import math
 import random
-import warnings
-from typing import Any, Optional
+from typing import Any, Literal, overload
 
 import librosa
 import numpy as np
 import torch
 import torch.nn as nn
-from scipy import interpolate, signal
+from scipy import interpolate, optimize, signal
 from torch import Tensor
 
 from src.utils.envelope import TemporalEnvelope
@@ -49,7 +48,7 @@ class SparseStochasticIRModel(nn.Module):
         self.seed = seed
         self.verbose = verbose
 
-    def construct_rir(self) -> Tensor:
+    def construct_rir(self) -> Tensor | tuple[Tensor, Tensor]:
         # Th: time of early reflection
         Ti = self.Ti
         # Tt: time of late reflection
@@ -151,7 +150,7 @@ class SparseStochasticIRModel(nn.Module):
         else:
             return b * synthesized_rir
 
-    def forward(self) -> Tensor:
+    def forward(self) -> Tensor | tuple[Tensor, Tensor]:
         return self.construct_rir()
 
 
@@ -190,9 +189,9 @@ class ExtenededRIRModel(nn.Module):
 
         fs = self.fs
 
-        early_reflection_range = torch.arange(-Th, -1 / fs, 1 / fs)
+        early_reflection_range = torch.arange(-float(Th.item()), -1 / fs, 1 / fs)
         # Tt: time of late reflection
-        late_reverberation_range = torch.arange(0, Tt, 1 / fs)
+        late_reverberation_range = torch.arange(0, float(Tt.item()), 1 / fs)
 
         # early reflection energy curve
         early_reflection_part = torch.exp(6.9 * (early_reflection_range / Th))
@@ -201,8 +200,10 @@ class ExtenededRIRModel(nn.Module):
         early_reflection_carrier = torch.zeros_like(early_reflection_range)
 
         # set fixed seed for reproducibility
-        early_reflection_carrier = np.random.default_rng(self.seed).normal(
-            0.0, 1.0, size=len(early_reflection_range)
+        early_reflection_carrier = torch.from_numpy(
+            np.random.default_rng(self.seed).normal(
+                0.0, 1.0, size=len(early_reflection_range)
+            )
         )
         early_reflection = early_reflection_part * early_reflection_carrier
 
@@ -233,7 +234,6 @@ class ExtenededRIRModel(nn.Module):
 
 
 class SchroederRIRModel(nn.Module):
-
     def __init__(
         self, T60: Any, fs: int = 16000, seed: int = 3407, verbose: bool = False
     ):
@@ -247,13 +247,13 @@ class SchroederRIRModel(nn.Module):
         self.seed = seed
         self.verbose = verbose
 
-    def construct_rir(self) -> Tensor:
+    def construct_rir(self) -> Tensor | tuple[Tensor, Tensor]:
 
         T60 = self.T60
         fs = self.fs
 
         # Schroeder decay curve
-        decay_curve = torch.exp(-6.9 * torch.arange(0, T60, 1 / fs) / T60)
+        decay_curve = torch.exp(-6.9 * torch.arange(0, float(T60.item()), 1 / fs) / T60)
 
         # fine structure
         mu_normal, sigma_normal = 0.0, 1.0
@@ -273,7 +273,7 @@ class SchroederRIRModel(nn.Module):
         else:
             return b * synthesized_rir
 
-    def forward(self) -> Tensor:
+    def forward(self) -> Tensor | tuple[Tensor, Tensor]:
         return self.construct_rir()
 
 
@@ -312,7 +312,7 @@ def octave_seven_band_filter(x: np.ndarray, fs0: int = 16000) -> np.ndarray:
             9, Wn=[wp1, wp2], btype="bandpass", fs=fs, output="sos"
         )
 
-        filtered_banded_signal = signal.sosfilt(sos_each_band, x_upsampled)
+        filtered_banded_signal = np.asarray(signal.sosfilt(sos_each_band, x_upsampled))
 
         if fs0 / 2 < 12000:
             filtered_banded_signal = librosa.resample(
@@ -434,9 +434,9 @@ class RapidSpeechTransmissionIndex(nn.Module):
             raise ValueError("Only 1D Tensor is supported.")
 
         rir = rir / torch.max(torch.abs(rir))  # normalize to unit
-        rir = rir.numpy()  # convert to numpy array
-        rir_len = len(rir)
-        rir_octaveband = octave_seven_band_filter(rir, fs)  # octave band filter
+        rir_np = rir.numpy()  # convert to numpy array
+        rir_len = len(rir_np)
+        rir_octaveband = octave_seven_band_filter(rir_np, fs)  # octave band filter
 
         fm = [0.63, 0.8, 1.0, 1.25, 1.6, 2.0, 2.5, 3.15, 4.0, 5.0, 6.3, 8.0, 10.0, 12.5]
 
@@ -457,7 +457,7 @@ class RapidSpeechTransmissionIndex(nn.Module):
         mtf_raw = np.zeros((k, rir_len))
         for n in range(k):
             nums_MTF = np.abs(np.fft.fft(env_rir_octaveband[n, ...] ** 2))
-            dens_MTF = np.trapz(env_rir_octaveband[n, ...] ** 2)
+            dens_MTF = np.trapezoid(env_rir_octaveband[n, ...] ** 2)
             mtf_raw[n, ...] = (nums_MTF / dens_MTF) * (1 / (1 + 10 ** (-snr / 10)))
 
         # modulation transfer function interpolation
@@ -472,7 +472,9 @@ class RapidSpeechTransmissionIndex(nn.Module):
         mtf_interp = np.zeros((k, len(fm)))
         for n in range(k):
             mtf_interp[n, ...] = interpolate.interp1d(
-                freq, mtf[n, ...], fill_value="extrapolate"
+                freq,
+                mtf[n, ...],
+                fill_value="extrapolate",  # pyright: ignore[reportArgumentType]
             )(fm)
             # ! using fill_value="extrapolate" to avoid error when fm is out of bounds
 
@@ -530,11 +532,13 @@ class PercentageArticulationLoss(nn.Module):
 class EarlyDecayTime(nn.Module):
     """Early Decay Time (EDT) calculation"""
 
-    def __init__(self, verbose: Optional[bool] = False):
+    def __init__(self, verbose: bool | None = False):
         super().__init__()
         self.verbose = verbose
 
-    def forward(self, rir: Tensor, fs: int = 16000) -> Tensor:
+    def forward(
+        self, rir: Tensor, fs: int = 16000
+    ) -> Tensor | tuple[Tensor, Tensor, Tensor]:
         # backward integral of squared impulse response
         x = torch.cumulative_trapezoid(rir.flip(0) ** 2)
         x = x.flip(0)  # backward integration
@@ -579,11 +583,13 @@ class EarlyDecayTime(nn.Module):
 class ReverberationTime(nn.Module):
     """Reverberation Time (T30/T20) calculation"""
 
-    def __init__(self, verbose: Optional[bool] = False):
+    def __init__(self, verbose: bool | None = False):
         super().__init__()
         self.verbose = verbose
 
-    def forward(self, rir: Tensor, fs: int = 16000) -> Tensor:
+    def forward(
+        self, rir: Tensor, fs: int = 16000
+    ) -> Tensor | tuple[Tensor, Tensor, Tensor]:
         # backward integral of squared impulse response
         x = torch.cumulative_trapezoid(rir.flip(0) ** 2)
         x = x.flip(0)  # backward integration
@@ -641,11 +647,13 @@ class ReverberationTime(nn.Module):
 class ReverberationTimeT30(nn.Module):
     """Reverb Time (T30) calculation"""
 
-    def __init__(self, verbose: Optional[bool] = False):
+    def __init__(self, verbose: bool | None = False):
         super().__init__()
         self.verbose = verbose
 
-    def forward(self, rir: Tensor, fs: int = 16000) -> Tensor:
+    def forward(
+        self, rir: Tensor, fs: int = 16000
+    ) -> Tensor | tuple[Tensor, Tensor, Tensor]:
         # backward integral of squared impulse response
         x = torch.cumulative_trapezoid(rir.flip(0) ** 2)
         x = x.flip(0)  # backward integration
@@ -771,7 +779,7 @@ class CenterTime(nn.Module):
         return Ts
 
 
-def octave_band_filter(fc: np.ndarray, fs: int = 16000) -> np.ndarray:
+def octave_band_filter(fc: int | float, fs: int = 16000) -> np.ndarray:
     """octave band filter at a specific center frequency"""
     upper_bond = round(fc * math.sqrt(2), 1)
     lower_bond = round(fc / math.sqrt(2), 1)
@@ -780,7 +788,7 @@ def octave_band_filter(fc: np.ndarray, fs: int = 16000) -> np.ndarray:
     wp = [lower_bond, upper_bond]
     sos_octave_band = signal.butter(12, Wn=wp, btype="bandpass", fs=fs, output="sos")
 
-    return sos_octave_band
+    return np.asarray(sos_octave_band)
 
 
 class BassRatio(nn.Module):
@@ -791,12 +799,12 @@ class BassRatio(nn.Module):
         self.reverb_time = ReverberationTime()
 
     def forward(self, rir: Tensor, fs: int = 16000) -> Tensor:
-        rir = rir.numpy()
+        rir_np = rir.numpy()
 
-        rir_125Hz = signal.sosfilt(octave_band_filter(125, fs), rir)
-        rir_250Hz = signal.sosfilt(octave_band_filter(250, fs), rir)
-        rir_500Hz = signal.sosfilt(octave_band_filter(500, fs), rir)
-        rir_1kHz = signal.sosfilt(octave_band_filter(1000, fs), rir)
+        rir_125Hz = signal.sosfilt(octave_band_filter(125, fs), rir_np)
+        rir_250Hz = signal.sosfilt(octave_band_filter(250, fs), rir_np)
+        rir_500Hz = signal.sosfilt(octave_band_filter(500, fs), rir_np)
+        rir_1kHz = signal.sosfilt(octave_band_filter(1000, fs), rir_np)
 
         # convert to float tensor
         rir_125Hz = torch.from_numpy(rir_125Hz).float()
@@ -824,12 +832,12 @@ class Brilliance(nn.Module):
         self.reverb_time = ReverberationTimeT30()
 
     def forward(self, rir: Tensor, fs: int = 16000) -> Tensor:
-        rir = rir.numpy()
+        rir_np = rir.numpy()
 
-        rir_2kHz = signal.sosfilt(octave_band_filter(2000, fs), rir)
-        rir_4kHz = signal.sosfilt(octave_band_filter(4000, fs), rir)
-        rir_500Hz = signal.sosfilt(octave_band_filter(500, fs), rir)
-        rir_1kHz = signal.sosfilt(octave_band_filter(1000, fs), rir)
+        rir_2kHz = signal.sosfilt(octave_band_filter(2000, fs), rir_np)
+        rir_4kHz = signal.sosfilt(octave_band_filter(4000, fs), rir_np)
+        rir_500Hz = signal.sosfilt(octave_band_filter(500, fs), rir_np)
+        rir_1kHz = signal.sosfilt(octave_band_filter(1000, fs), rir_np)
 
         # convert to float tensor
         rir_2kHz = torch.from_numpy(rir_2kHz).float()
@@ -847,6 +855,200 @@ class Brilliance(nn.Module):
         br = (rt_2kHz + rt_4kHz) / (rt_500Hz + rt_1kHz)
 
         return br
+
+
+# ------------------- T60 / Th / Tt estimation ------------------- #
+@overload
+def RIRestT60(h: Tensor, fs: int, opMod: Literal[False] = False) -> Tensor: ...
+
+
+@overload
+def RIRestT60(
+    h: Tensor, fs: int, opMod: Literal[True]
+) -> tuple[Tensor, Tensor, Tensor]: ...
+
+
+@overload
+def RIRestT60(
+    h: Tensor, fs: int, opMod: bool = False
+) -> Tensor | tuple[Tensor, Tensor, Tensor]: ...
+
+
+def RIRestT60(
+    h: Tensor, fs: int, opMod: bool = False
+) -> Tensor | tuple[Tensor, Tensor, Tensor]:
+    """Estimate reverberation time (T60) via Schroeder backward integration.
+
+    Fits a line over the -20 dB decay region (T20) and falls back to -10 dB
+    (T10) if the fitted curve does not cross -18.2 dB.
+    """
+    x = torch.cumulative_trapezoid(h.flip(0) ** 2).double()
+    x = x.flip(0)
+
+    EDC = 10 * torch.log10(x)
+    EDC = EDC - torch.max(EDC)
+    idx = torch.arange(1, len(EDC) + 1)
+
+    xt1_matches = torch.where(EDC <= 0)[0]
+    xT1 = xt1_matches[0] if xt1_matches.numel() > 0 else torch.tensor(1)
+
+    xt2_matches = torch.where(EDC <= -20)[0]
+    xT2 = xt2_matches[0] if xt2_matches.numel() > 0 else torch.argmin(EDC)
+
+    def linearfit(sta: Any, end: Any, edc: Tensor) -> Tensor:
+        I_xT = torch.arange(sta, end + 1)
+        I_xT = I_xT.reshape(I_xT.numel(), 1)
+        A = I_xT ** torch.arange(1, -1, -1.0).double()
+        p = torch.linalg.inv(A.T @ A) @ (A.T @ edc[I_xT])
+        return polyval(p, idx)
+
+    fittedline = linearfit(xT1, xT2, EDC)
+    fittedline = fittedline - torch.max(fittedline)
+
+    try:
+        if torch.where(fittedline <= -18.2)[0].numel() == 0:
+            # Fall back to T10 when T20 fitting fails to cross -18.2 dB
+            xT2 = torch.where(EDC <= -10)[0][0]
+            fittedline = linearfit(xT1, xT2, EDC)
+            fittedline = fittedline - torch.max(fittedline)
+            xT_60 = 3.3 * torch.where(fittedline <= -18.2)[0][0]
+        else:
+            xT_60 = 3.3 * torch.where(fittedline <= -18.2)[0][0]
+    except Exception as exc:
+        raise ValueError("T60 does not exist, the signal is not an RIR.") from exc
+
+    RT = (xT_60 / fs).round(decimals=3)
+
+    if opMod:
+        return RT, EDC, fittedline
+    return RT
+
+
+@overload
+def RIRestThTt(
+    h: Tensor, fs: int, opMod: Literal[False] = False
+) -> tuple[Tensor, Tensor, Tensor]: ...
+
+
+@overload
+def RIRestThTt(
+    h: Tensor, fs: int, opMod: Literal[True]
+) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]: ...
+
+
+@overload
+def RIRestThTt(
+    h: Tensor, fs: int, opMod: bool = False
+) -> tuple[Tensor, Tensor, Tensor] | tuple[Tensor, Tensor, Tensor, Tensor, Tensor]: ...
+
+
+def RIRestThTt(
+    h: Tensor, fs: int, opMod: bool = False
+) -> tuple[Tensor, Tensor, Tensor] | tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+    """Estimate Th, Tt, and peak gain via envelope fitting for the extended RIR model."""
+    temporal_env = TemporalEnvelope(dim=0, fc=20, fs=fs, mode="TAE")
+    eh = temporal_env(h)
+
+    Pks = torch.max(eh)
+    I_t0 = torch.argmax(eh)
+    t0 = I_t0 / fs
+
+    riseside = eh[:I_t0]
+    xT_Th = torch.arange(0, len(riseside)) / fs
+    try:
+
+        def objfunc(x: Any, *params: Any) -> Any:
+            return params[0] * torch.exp(6.9 * x / params[1])
+
+        param_init = [0.01, 0.01]
+        fit, _ = optimize.curve_fit(
+            objfunc,
+            xT_Th,
+            riseside,
+            p0=param_init,
+            bounds=([0.0, float(Pks.item())], [0.01, float(t0.item())]),
+            method="trf",
+        )
+        raw_th: Any = fit[1]
+    except Exception:
+        raw_th = t0
+
+    Th = torch.as_tensor(raw_th).round(decimals=3)
+    Tt = RIRestT60(h, fs)
+    a = torch.max(h).double().round(decimals=4)
+
+    if opMod:
+        t_Th = torch.arange(-len(riseside), 0) / fs
+        yf_Th = torch.exp(6.9 * t_Th / Th)
+        xT_Tt = torch.arange(0, len(eh) - int(I_t0.item())) / fs
+        yf_Tt = torch.exp(-6.9 * xT_Tt / Tt)
+        eh_fit = Pks * torch.cat((yf_Th, yf_Tt))
+        return Th, Tt, a, eh, eh_fit
+    return Th, Tt, a
+
+
+class AcousticParameterAnalyzer:
+    """Compute the 8 canonical room acoustic parameters from a 1D RIR.
+
+    Instantiates the underlying DSP calculators once and returns clean Python
+    floats keyed by canonical BERP target names (``sti``, ``alcons``, ``tr``,
+    ``edt``, ``c80``, ``c50``, ``d50``, ``ts``). ``d50`` is returned in percent
+    ``[0, 100]`` matching :class:`Definition`.
+    """
+
+    def __init__(self) -> None:
+        self.sti_calculator = RapidSpeechTransmissionIndex()
+        self.alcons_calculator = PercentageArticulationLoss()
+        self.tr_calculator = ReverberationTime()
+        self.edt_calculator = EarlyDecayTime()
+        self.c80_calculator = Clarity(clarity_mode="C80")
+        self.c50_calculator = Clarity(clarity_mode="C50")
+        self.d50_calculator = Definition()
+        self.ts_calculator = CenterTime()
+
+    def analyze(
+        self, rir: Tensor | np.ndarray, sample_rate: int = 16000
+    ) -> dict[str, float]:
+        """Estimate all 8 room acoustic parameters from a 1D RIR signal."""
+        if sample_rate <= 0:
+            raise ValueError(f"sample_rate must be positive, got {sample_rate}.")
+
+        rir_tensor = torch.as_tensor(rir).detach().cpu()
+        if rir_tensor.ndim != 1:
+            raise ValueError("Only 1D RIR signal is supported.")
+        if rir_tensor.numel() == 0:
+            raise ValueError("RIR signal must not be empty.")
+        if rir_tensor.dtype not in (torch.float32, torch.float64):
+            rir_tensor = rir_tensor.float()
+
+        with torch.no_grad():
+            sti_tensor = self.sti_calculator(rir_tensor, sample_rate)
+            alcons_tensor = self.alcons_calculator(sti_tensor)
+            tr_result = self.tr_calculator(rir_tensor, sample_rate)
+            edt_result = self.edt_calculator(rir_tensor, sample_rate)
+            c80_tensor = self.c80_calculator(rir_tensor, sample_rate)
+            c50_tensor = self.c50_calculator(rir_tensor, sample_rate)
+            d50_tensor = self.d50_calculator(rir_tensor, sample_rate)
+            ts_tensor = self.ts_calculator(rir_tensor, sample_rate)
+
+        tr_tensor = tr_result[0] if isinstance(tr_result, tuple) else tr_result
+        edt_tensor = edt_result[0] if isinstance(edt_result, tuple) else edt_result
+
+        return {
+            "sti": float(sti_tensor.item()),
+            "alcons": float(alcons_tensor.item()),
+            "tr": float(tr_tensor.item()),
+            "edt": float(edt_tensor.item()),
+            "c80": float(c80_tensor.item()),
+            "c50": float(c50_tensor.item()),
+            "d50": float(d50_tensor.item()),
+            "ts": float(ts_tensor.item()),
+        }
+
+    def __call__(
+        self, rir: Tensor | np.ndarray, sample_rate: int = 16000
+    ) -> dict[str, float]:
+        return self.analyze(rir, sample_rate=sample_rate)
 
 
 # ------------------------ deprecated ---------------------------------

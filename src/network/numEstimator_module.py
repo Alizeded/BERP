@@ -1,4 +1,5 @@
-from typing import Any, Optional
+from collections.abc import Mapping
+from typing import Any
 
 import torch
 from lightning import LightningModule
@@ -8,6 +9,7 @@ from src.criterions.label_smoothed_cross_entropy import (
     LabelSmoothedCrossEntropyCriterion,
     smooth,
 )
+from src.network.optim import build_optimizer_config
 
 # ========================= numEstimator Module =========================
 
@@ -48,9 +50,9 @@ class numEstimatorModule(LightningModule):
     def __init__(
         self,
         net: torch.nn.Module,
-        optimizer: torch.optim.Optimizer,
-        optim_cfg: Optional[dict],
-        scheduler: torch.optim.lr_scheduler._LRScheduler = None,
+        optimizer: Any,
+        optim_cfg: Mapping[str, Any] | None = None,
+        scheduler: Any = None,
     ):
         """Initialize a denoiserClassiferModule.
 
@@ -62,9 +64,13 @@ class numEstimatorModule(LightningModule):
 
         # this line allows to metricess init params with 'self.hparams' attribute
         # also ensures init params will be stored in ckpt
-        self.save_hyperparameters(logger=False, ignore="net")
+        self.save_hyperparameters(
+            logger=False, ignore=["net", "optimizer", "scheduler"]
+        )
 
-        self.numEstimator = net
+        self.numEstimator: Any = net
+        self.optimizer_factory = optimizer
+        self.scheduler_factory = scheduler
 
         # loss function
         self.criterion = LabelSmoothedCrossEntropyCriterion(label_smoothing=0.1)
@@ -95,7 +101,9 @@ class numEstimatorModule(LightningModule):
         # activate manual optimization
         self.automatic_optimization = True
 
-    def forward(self, source: torch.Tensor, padding_mask: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, source: torch.Tensor, padding_mask: torch.Tensor
+    ) -> dict[str, torch.Tensor]:
         """Perform a forward pass through the model self.numEstimator.
         and self.numEstimator.
 
@@ -108,9 +116,9 @@ class numEstimatorModule(LightningModule):
 
     def model_step(
         self,
-        batch: dict[str, torch.Tensor],
+        batch: dict[str, Any],
         smooth: bool = False,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Perform a single model step on a batch of data.
 
         :param batch: A batch of data (a Dict) containing
@@ -125,6 +133,8 @@ class numEstimatorModule(LightningModule):
 
         net_output = self.forward(**batch["net_input"])
         log_prob = self.numEstimator.get_normalized_probs(net_output, log_prob=True)
+        optim_cfg = self.hparams.get("optim_cfg") or {}
+        smooth_window = int(optim_cfg.get("smooth_window") or 64)
         loss, l1, accu, f1 = self.criterion(
             log_prob,
             batch["groundtruth"]["target"],
@@ -132,6 +142,7 @@ class numEstimatorModule(LightningModule):
             batch["groundtruth"]["target_padding_mask"],
             reduce=True,
             smooth=smooth,
+            smooth_window=smooth_window,
         )
 
         return log_prob, loss, l1, accu, f1
@@ -154,7 +165,7 @@ class numEstimatorModule(LightningModule):
 
     def training_step(
         self,
-        batch: dict[str, torch.Tensor],
+        batch: dict[str, Any],
         batch_idx: int,
     ) -> torch.Tensor:
         """Perform a single training step on a batch of data from the training set.
@@ -208,7 +219,7 @@ class numEstimatorModule(LightningModule):
 
     def validation_step(
         self,
-        batch: dict[str, torch.Tensor],
+        batch: dict[str, Any],
         batch_idx: int,
     ) -> None:
         """Perform a single validation step on a batch of data from the validation set.
@@ -307,7 +318,7 @@ class numEstimatorModule(LightningModule):
 
     def test_step(
         self,
-        batch: dict[str, torch.Tensor],
+        batch: dict[str, Any],
         batch_idx: int,
     ) -> None:
         """Perform a single test step on a batch of data from the test set.
@@ -318,7 +329,7 @@ class numEstimatorModule(LightningModule):
         """
 
         # forward pass and calculate loss
-        _, loss, l1, f1, accu = self.model_step(batch, smooth=True)
+        _, loss, l1, accu, f1 = self.model_step(batch, smooth=True)
 
         # update and log metrics
         self.test_loss(loss)
@@ -367,9 +378,10 @@ class numEstimatorModule(LightningModule):
 
     def predict_step(
         self,
-        batch: dict[str, torch.Tensor],
+        batch: dict[str, Any],
         batch_idx: int,
-    ) -> dict[str, torch.Tensor]:
+        dataloader_idx: int = 0,
+    ) -> dict[str, Any]:
         """Perform a single prediction step on a batch of data from the test set.
 
         :param batch: A batch of data (a Dict) containing
@@ -379,6 +391,7 @@ class numEstimatorModule(LightningModule):
 
         :return: A Dict containing the model predictions.
         """
+        del batch_idx, dataloader_idx
         groundtruth = batch["groundtruth"]["target"]
         padding_mask = batch["groundtruth"]["target_padding_mask"]
         log_prob, _, _, _, _ = self.model_step(batch)
@@ -386,76 +399,40 @@ class numEstimatorModule(LightningModule):
         pred_label = torch.argmax(log_prob, dim=-1)  # B T C -> B T
 
         # smooth the predictions
-        pred_label = smooth(
-            pred_label,
-            window=(
-                self.hparams.optim_cofig.smooth_window
-                if self.hparams.optim_cfg.smooth_window
-                else 64
-            ),
-        )
-        groundtruth = smooth(
-            groundtruth,
-            window=(
-                self.hparams.optim_config.smooth_window
-                if self.hparams.optim_cfg.smooth_window
-                else 64
-            ),
-        )
+        optim_cfg = self.hparams.get("optim_cfg") or {}
+        smooth_window = int(optim_cfg.get("smooth_window") or 64)
+        pred_smoothed = [
+            smooth(row.tolist(), window=smooth_window)
+            if row.numel() >= smooth_window
+            else row.tolist()
+            for row in pred_label
+        ]
+        gt_smoothed = [
+            smooth(row.tolist(), window=smooth_window)
+            if row.numel() >= smooth_window
+            else row.tolist()
+            for row in groundtruth
+        ]
 
         return {
-            "pred_label": pred_label,
-            "groundtruth": groundtruth,
+            "pred_label": pred_smoothed,
+            "groundtruth": gt_smoothed,
             "padding_mask": padding_mask,
         }
 
-    def configure_optimizers(self) -> dict[str, Any]:
-        """Configures optimizers and learning-rate schedulers to be used for training.
-
-        Normally you'd need one, but in the case of GANs or similar you might need multiple.
-
-        Examples:
-            https://lightning.ai/docs/pytorch/latest/common/lightning_module.html#configure-optimizers
-
-        :return: A dict containing the configured optimizers and learning-rate schedulers to be used for training.
-        """
-        # optimizer for numEstimator
-        optimizer = self.hparams.optimizer(self.numEstimator.parameters())
-
-        # ================ scheduler for numEstimator ================
-        if self.hparams.scheduler is not None:
-            init_lr = self.hparams.optim_cfg.init_lr
-            peak_lr = self.hparams.optim_cfg.peak_lr
-            max_steps = self.trainer.estimated_stepping_batches
-            final_lr_scale = self.hparams.optim_cfg.final_lr_scale
-
-            # max_steps = self.trainer.estimated_stepping_batches
-            # T_max = self.hparams.optim_cfg.T_max
-            # eta_min = 1e-8
-
-            # scheduler for numEstimator
-            scheduler = self.hparams.scheduler(
-                optimizer=optimizer,
-                init_lr=init_lr,
-                peak_lr=peak_lr,
-                max_steps=max_steps,
-                final_lr_scale=final_lr_scale,
-            )
-
-            # for using the ReduceLROnPlateau scheduler or other value-conditioned schedulers
-            return (
-                {  # optimizer for denoiser
-                    "optimizer": optimizer,
-                    "lr_scheduler": {
-                        "scheduler": scheduler,
-                        "interval": "step",
-                        "monitor": "val/l1_dist",
-                        "frequency": 1,
-                    },
-                },
-            )
-
-        return optimizer
+    def configure_optimizers(self) -> Any:
+        """Configures optimizers and learning-rate schedulers to be used for training."""
+        optim_cfg = dict(self.hparams.get("optim_cfg") or {})
+        if "max_steps" not in optim_cfg and getattr(self, "_trainer", None) is not None:
+            optim_cfg["max_steps"] = int(self.trainer.estimated_stepping_batches)
+        return build_optimizer_config(
+            self.numEstimator.parameters(),
+            optimizer_factory=self.optimizer_factory,
+            scheduler_factory=self.scheduler_factory,
+            optim_cfg=optim_cfg,
+            monitor="val/l1_dist",
+            interval="step",
+        )
 
 
 if __name__ == "__main__":
@@ -466,5 +443,3 @@ if __name__ == "__main__":
     root = rootutils.setup_root(__file__, pythonpath=True)
     cfg = omegaconf.OmegaConf.load(root / "configs" / "model" / "network.yaml")
     _ = hydra.utils.instantiate(cfg.numEstimatorModule)
-
-    _ = numEstimatorModule(cfg.numEstimatorModule)

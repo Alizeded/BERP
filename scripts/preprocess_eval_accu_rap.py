@@ -10,7 +10,7 @@ test_manifest = pd.read_csv("./data/noiseReverbSpeech/test_manifest.csv")
 
 rir_path_list_test = []
 for i in range(len(test_manifest)):
-    rir_No = int(test_manifest["reverbSpeech"][i].split(".wav")[0].split("_No")[1])
+    rir_No = int(str(test_manifest["reverbSpeech"][i]).split(".wav")[0].split("_No")[1])
     rir_path = rir_manifest.iloc[rir_No]
     rir_path_list_test.append(rir_path)
 
@@ -29,7 +29,7 @@ val_manifest = pd.read_csv("./data/noiseReverbSpeech/val_manifest.csv")
 
 rir_path_list_val = []
 for i in range(len(val_manifest)):
-    rir_No = int(val_manifest["reverbSpeech"][i].split(".wav")[0].split("_No")[1])
+    rir_No = int(str(val_manifest["reverbSpeech"][i]).split(".wav")[0].split("_No")[1])
     rir_path = rir_manifest.iloc[rir_No]
     rir_path_list_val.append(rir_path)
 
@@ -48,7 +48,9 @@ train_manifest = pd.read_csv("./data/noiseReverbSpeech/train_manifest.csv")
 
 rir_path_list_train = []
 for i in range(len(train_manifest)):
-    rir_No = int(train_manifest["reverbSpeech"][i].split(".wav")[0].split("_No")[1])
+    rir_No = int(
+        str(train_manifest["reverbSpeech"][i]).split(".wav")[0].split("_No")[1]
+    )
     rir_path = rir_manifest.iloc[rir_No]
     rir_path_list_train.append(rir_path)
 

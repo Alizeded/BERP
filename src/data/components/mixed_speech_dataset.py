@@ -1,60 +1,60 @@
-from typing import Optional
+from collections.abc import Sequence
+from typing import Any
 
 import torch
-import torch.nn.functional as F
-import torchaudio
-from nnAudio.features.gammatone import Gammatonegram
-from nnAudio.features.mel import MelSpectrogram
-from nnAudio.features.stft import STFT
-from torch import nn
+import torch.nn as nn
 from torch.utils.data import Dataset
 
+from src.data.audio_features import load_audio, post_process_features
 
-class MixedSpeechDataset(Dataset):
+
+class MixedSpeechDataset(Dataset[dict[str, Any]]):
+    """Dataset loading mixed reverberant speech waveforms and framewise activity labels."""
+
     def __init__(
         self,
-        feat: Optional[list],
-        label: Optional[list],
-        feature_extractor: nn.Module = None,
+        feat: Sequence[str],
+        label: Sequence[str],
+        feature_extractor: nn.Module | None = None,
         normalization: bool = False,
-    ):
-        self.feat = feat
-        self.label = label
+    ) -> None:
+        super().__init__()
+        if len(feat) != len(label):
+            raise ValueError(
+                f"Feature count ({len(feat)}) must match label count ({len(label)})"
+            )
+        self.feat = list(feat)
+        self.label = list(label)
         self.feature_extractor = feature_extractor
         self.normalization = normalization
 
-    def post_process(self, x: torch.Tensor) -> torch.Tensor:
-        if self.feature_extractor is not None:
-            if (
-                isinstance(self.feature_extractor, Gammatonegram)
-                or isinstance(self.feature_extractor, MelSpectrogram)
-                or isinstance(self.feature_extractor, STFT)
-            ):
-                x = 20 * (x + 1e-8).log10()
-            if self.feature_extractor is None and self.normalization:
-                x = F.layer_norm(x)
-
-        return x
-
-    def __len__(self):
-        assert len(self.feat) == len(self.label)
+    def __len__(self) -> int:
         return len(self.feat)
 
-    def __getitem__(self, idx):
-        feat, fs = torchaudio.load(self.feat[idx])
-        feat = feat.squeeze()  # (1, T) -> (T,)
+    def __getitem__(self, idx: int) -> dict[str, Any]:
+        feat, _ = load_audio(self.feat[idx])
+        feat = (
+            feat.squeeze(0) if feat.dim() == 2 and feat.size(0) == 1 else feat.squeeze()
+        )
 
         label = torch.load(self.label[idx], weights_only=True)
-        label = label.squeeze()  # (1, T) -> (T,)
+        label = (
+            label.squeeze(0)
+            if label.dim() == 2 and label.size(0) == 1
+            else label.squeeze()
+        )
 
-        feat = feat[: label.shape[-1]]  # Truncate feat to match label
+        feat = feat[: label.shape[-1]]
 
-        # Extract features
         if self.feature_extractor is not None:
-            feat = self.feature_extractor(feat).squeeze()  # (1, C, T) -> (C, T)
+            with torch.no_grad():
+                feat = self.feature_extractor(feat).squeeze(0)
 
-        # Post-process
-        feat = self.post_process(feat)
+        feat = post_process_features(
+            feat,
+            self.feature_extractor,
+            normalization=self.normalization,
+        )
 
         return {
             "feat": feat,

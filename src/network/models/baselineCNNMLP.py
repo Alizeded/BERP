@@ -1,5 +1,5 @@
 import torch
-from nnAudio.Spectrogram import STFT
+from nnAudio.features.stft import STFT
 from torch import nn
 
 
@@ -90,7 +90,6 @@ class Model_3(torch.nn.Module):
 
 
 class EnsembleCNNMLP(nn.Module):
-
     def __init__(
         self,
         ch_out: int = 4,

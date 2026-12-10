@@ -1,0 +1,26 @@
+_target_: src.data.reverb_datamodule.ReverbSpeechDataModule
+
+sources:
+  - data_dir: ${paths.data_dir}BUT_real_recording_11160samples
+    audio_subdir: real_audio.data
+    manifests:
+      train: real_audio.metadata/train_manifest.csv
+      val: real_audio.metadata/val_manifest.csv
+      test: real_audio.metadata/test_manifest.csv
+    domain_id: 1
+
+targets: ${oc.select:model.targets,[Th, Tt, sti, alcons, tr, edt, c80, c50, d50, ts, volume, dist_src]}
+feat_type: waveform
+sample_rate: 16000
+n_fft: 1024
+n_bins: 128
+hop_length: 256
+max_sample_len: 320000
+norm_amplitude: false
+normalization: false
+weighted_sampling: false
+replacement: false
+batch_size: 24
+shuffle: true
+num_workers: 4
+pin_memory: true

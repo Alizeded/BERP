@@ -2,13 +2,13 @@ import numpy as np
 import torch.nn as nn
 import torch.nn.functional as F
 
-from network.components.room_encoder_layer import (
+from src.network.components.positional_encoding import RelPosEncoding
+from src.network.components.room_encoder_layer import (
     RelPositionMultiHeadedAttention,
     RoomFeatureEncoderLayer,
     RotaryPositionMultiHeadedAttention,
     XposMultiHeadedAttention,
 )
-from src.network.components.positional_encoding import RelPosEncoding
 
 
 def init_bert_params(module):
@@ -38,13 +38,13 @@ def init_bert_params(module):
         normal_(module.weight.data)
         if module.padding_idx is not None:
             module.weight.data[module.padding_idx].zero_()
-    if (
-        isinstance(module, RelPositionMultiHeadedAttention)
-        or isinstance(module, XposMultiHeadedAttention)
-        or isinstance(
-            module,
+    if isinstance(
+        module,
+        (
+            RelPositionMultiHeadedAttention,
+            XposMultiHeadedAttention,
             RotaryPositionMultiHeadedAttention,
-        )
+        ),
     ):
         normal_(module.w_q.weight.data)
         normal_(module.w_k.weight.data)
@@ -57,7 +57,7 @@ class RoomFeatureEncoder(nn.Module):
         embed_dim: int = 512,
         num_heads: int = 8,
         ch_scale: int = 2,
-        dropout: int = 0.1,
+        dropout: float = 0.1,
         num_layers: int = 8,
         pos_enc_type: str = "xpos",  # xpos or cope or rel_pos or rope
         encoder_layerdrop=0.0,  # probability of dropping a tarnsformer layer

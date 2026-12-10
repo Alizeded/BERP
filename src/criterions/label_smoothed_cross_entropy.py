@@ -10,11 +10,14 @@ from torch.nn import L1Loss
 from torch.nn.modules.loss import _Loss
 
 
-def smooth(lst, window):
+def _smooth(lst, window):
     return [
-        round(sum(lst[i : i + window]) / window)
+        round(float(sum(lst[i : i + window])) / window)
         for i in range(0, len(lst) - len(lst) % window, window)
     ]
+
+
+smooth = _smooth
 
 
 def label_smoothed_nll_loss(lprob, target, epsilon, reduce=True):
@@ -43,8 +46,8 @@ class LabelSmoothedCrossEntropyCriterion(_Loss):
         self,
         lprob: torch.Tensor,
         target: torch.Tensor,
-        padding_mask: torch.Tensor = None,
-        target_padding_mask: torch.Tensor = None,
+        padding_mask: torch.Tensor | None = None,
+        target_padding_mask: torch.Tensor | None = None,
         reduce=True,
         smooth=False,
         smooth_window=64,  # 1 second
@@ -109,9 +112,17 @@ class LabelSmoothedCrossEntropyCriterion(_Loss):
 
         pred = lprob.argmax(dim=1)
 
-        if smooth:
-            pred = smooth(pred, smooth_window)
-            target = smooth(target, smooth_window)
+        if smooth and pred.numel() >= smooth_window:
+            pred = torch.tensor(
+                _smooth(pred, smooth_window),
+                dtype=pred.dtype,
+                device=pred.device,
+            )
+            target = torch.tensor(
+                _smooth(target, smooth_window),
+                dtype=target.dtype,
+                device=target.device,
+            )
 
         accu = f1_score(target.cpu(), pred.cpu(), average="weighted")
 

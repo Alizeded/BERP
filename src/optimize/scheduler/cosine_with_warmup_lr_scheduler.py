@@ -1,7 +1,6 @@
 # adopted from https://github.com/sooftware/pytorch-lr-scheduler/blob/main/lr_scheduler/transformer_lr_scheduler.py
 
 import math
-from typing import Optional
 
 import torch
 from torch.optim import Optimizer
@@ -59,13 +58,14 @@ class CosineAnnealingWithWarmUpLRScheduler(LearningRateScheduler):
 
         return 2, None
 
-    def step(self, val_loss: Optional[torch.FloatTensor] = None):
+    def step(self, val_loss: torch.FloatTensor | None = None):
         self.update_steps += 1
         stage, steps_in_stage = self._decide_stage()
 
         if stage == 0:
             self.lr = self.update_steps * self.warmup_rate
         elif stage == 1:
+            assert steps_in_stage is not None
             self.lr = (self.init_lr * self.peak_lr) + 0.5 * (
                 self.peak_lr - self.final_lr
             ) * (1 + math.cos(math.pi * steps_in_stage / self.decay_steps))

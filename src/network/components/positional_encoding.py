@@ -35,13 +35,15 @@ def duplicate_interleave(m):
     return m
 
 
-def apply_rotary_pos_emb(x, sin, cos, scale=1):
+def apply_rotary_pos_emb(x, sin, cos, scale: Tensor | float = 1):
     sin, cos = map(lambda t: duplicate_interleave(t * scale), (sin, cos))  # noqa: C417
     # einsum notation for lambda t: repeat(t[offset:x.shape[1]+offset,:], "n d -> () n () (d j)", j=2)
     return (x * cos) + (rotate_every_two(x) * sin)
 
 
 class XPOS(nn.Module):
+    scale: Tensor
+
     def __init__(self, head_dim, scale_base=512):
         super().__init__()
         self.head_dim = head_dim
@@ -85,15 +87,14 @@ class RelPosEncoding(nn.Module):
     def __init__(self, d_model: int = 512, max_len: int = 5000) -> None:
         super().__init__()
         self.d_model = d_model
-        self.pe = None
+        self.pe: Tensor | None = None
         self.extend_pe(torch.tensor(0.0).expand(1, max_len))
 
     def extend_pe(self, x: Tensor) -> None:
-        if self.pe is not None:
-            if self.pe.size(1) >= x.size(1) * 2 - 1:
-                if self.pe.dtype != x.dtype or self.pe.device != x.device:
-                    self.pe = self.pe.to(dtype=x.dtype, device=x.device)
-                return
+        if self.pe is not None and self.pe.size(1) >= x.size(1) * 2 - 1:
+            if self.pe.dtype != x.dtype or self.pe.device != x.device:
+                self.pe = self.pe.to(dtype=x.dtype, device=x.device)
+            return
 
         pe_positive = torch.zeros(x.size(1), self.d_model)
         pe_negative = torch.zeros(x.size(1), self.d_model)
@@ -110,7 +111,7 @@ class RelPosEncoding(nn.Module):
         pe_positive = torch.flip(pe_positive, [0]).unsqueeze(0)
         pe_negative = pe_negative[1:].unsqueeze(0)
         pe = torch.cat([pe_positive, pe_negative], dim=1)
-        self.pe = pe.to(device=x.device, dtype=x.dtype) # type: ignore[assignment]
+        self.pe = pe.to(device=x.device, dtype=x.dtype)
 
     def forward(self, x: Tensor) -> Tensor:
         """
@@ -120,9 +121,10 @@ class RelPosEncoding(nn.Module):
             torch.Tensor: Encoded tensor B X T X C
         """
         self.extend_pe(x)
+        assert self.pe is not None
         pos_emb = self.pe[
             :,
-            self.pe.size(1) // 2 - x.size(1) + 1 : self.pe.size(1) // 2 + x.size(1), # type: ignore
+            self.pe.size(1) // 2 - x.size(1) + 1 : self.pe.size(1) // 2 + x.size(1),
         ]
         return pos_emb
 

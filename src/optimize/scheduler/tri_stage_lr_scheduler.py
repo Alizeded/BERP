@@ -1,5 +1,4 @@
 import math
-from typing import Optional
 
 import torch
 from torch.optim import Optimizer
@@ -48,7 +47,11 @@ class TriStageLRScheduler(LearningRateScheduler):
             if self.warmup_steps != 0
             else 0
         )
-        self.decay_factor = -math.log(final_lr_scale) / self.decay_steps
+        self.decay_factor = (
+            -math.log(final_lr_scale) / self.decay_steps
+            if self.decay_steps != 0
+            else 0.0
+        )
 
         self.lr = self.init_lr
         self.update_steps = 0
@@ -72,7 +75,7 @@ class TriStageLRScheduler(LearningRateScheduler):
 
         return 3, self.update_steps - offset
 
-    def step(self, val_loss: Optional[torch.FloatTensor] = None):
+    def step(self, val_loss: torch.FloatTensor | None = None):
         stage, steps_in_stage = self._decide_stage()
 
         if stage == 0:

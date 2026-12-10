@@ -1,5 +1,3 @@
-from typing import Optional
-
 import torch
 import torch.nn as nn
 from torch import Tensor
@@ -57,9 +55,9 @@ class DepthWiseConv1d(nn.Module):
         padding: int = 0,
     ):
         super().__init__()
-        assert (
-            ch_out % ch_in == 0
-        ), "out_channels should be constant multiple of in_channels"
+        assert ch_out % ch_in == 0, (
+            "out_channels should be constant multiple of in_channels"
+        )
 
         self.depthwise = nn.Conv1d(
             ch_in,
@@ -276,10 +274,7 @@ class RoomFeatureEncoderLayer(nn.Module):
         """
         super().__init__()
 
-        if half_step_residual:
-            feedforward_residual_factor = 0.5
-        else:
-            feedforward_residual_factor = 1.0
+        feedforward_residual_factor = 0.5 if half_step_residual else 1.0
 
         self.pos_enc_type = pos_enc_type
 
@@ -395,8 +390,8 @@ class RoomFeatureEncoderLayer(nn.Module):
     def forward(
         self,
         x: Tensor,
-        padding_mask: Optional[Tensor],
-        pos_emb: Optional[Tensor] = None,
+        padding_mask: Tensor | None,
+        pos_emb: Tensor | None = None,
     ) -> Tensor:
         """forward pass of RoomFeatureEncoderLayer
 

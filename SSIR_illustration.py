@@ -25,13 +25,13 @@ rir_manifest_ID_resampled = pd.read_csv(
 rir_sample_path = rir_manifest_ID_resampled.iloc[22526]["RIR"]
 rir_sample, fs = torchaudio.load(os.path.join(rir_dataset_path, rir_sample_path))
 rir_sample = rir_sample.reshape(-1)
-mu = rir_manifest_ID_resampled["Th"].mean().round(4)
+mu = round(float(rir_manifest_ID_resampled["Th"].to_numpy().mean()), 4)
 Th = rir_manifest_ID_resampled.iloc[22526]["Th"]
 Tt = rir_manifest_ID_resampled.iloc[22526]["Tt"]
 print("Ti: ", Th, "Td: ", Tt, "mu: ", mu)
 # Ti:  0.033 Td:  1.506 mu:  0.0399
 
-ssir = SparseStochasticIRModel(Ti=Th, Td=Tt, volume=2000, mu=mu, fs=16000)
+ssir = SparseStochasticIRModel(Ti=Th, Td=Tt, volume=2000, mu_Th=mu, fs=16000)
 rir_syn = ssir()
 
 # extract envelope
@@ -39,9 +39,7 @@ envelope_extract = env.TemporalEnvelope(dim=0, fs=16000, fc=20, mode="TAE")
 rir_sample_env = envelope_extract(rir_sample) / torch.max(envelope_extract(rir_sample))
 rir_syn_env = envelope_extract(rir_syn) / torch.max(envelope_extract(rir_syn))
 
-rmse = (
-    torch.mean((rir_sample_env[: len(rir_syn_env)] - rir_syn_env) ** 2).sqrt().tolist()
-)
+rmse = torch.mean((rir_sample_env[: len(rir_syn_env)] - rir_syn_env) ** 2).sqrt().item()
 rmse = round(rmse, 3)
 # rmse: 0.080
 
@@ -119,9 +117,9 @@ ax.legend(
 )
 ax.set_xlabel("Time [s]", fontsize=16, fontname="serif")
 ax.set_ylabel("Magnitude [dB]", fontsize=16, fontname="serif")
-ax.set_xlim([0, 2])
+ax.set_xlim((0, 2))
 ax.set_yticks([-70, -60, -50, -40, -35, -30, -20, -10, -5])
-ax.set_ylim([-70, 0])
+ax.set_ylim((-70, 0))
 ax.legend(
     ["Squared RIR", "Eenergy Decay Curve", "$T_{60}$ Fitted Line", "EDT Fitted Line"],
     loc="best",

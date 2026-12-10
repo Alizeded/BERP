@@ -1,0 +1,19 @@
+_target_: src.data.mixed_speech_datamodule.MixedSpeechDataModule
+
+raw_path: mixed_speech_uniform.data/reverb_mixed
+test_path: mixed_speech.data/reverb_mixed
+label_path: mixed_speech_label_uniform.data
+label_test_path: mixed_speech_label.data
+data_dir: ${paths.data_dir}mixed_speech_noise
+max_sample_len: 360000
+sample_rate: 16000
+batch_size: 24
+shuffle: true
+feat_type: mfcc
+n_fft: 1024
+n_bins: 128
+hop_length: 256
+num_workers: 4
+pin_memory: true
+uniform_train: true
+uniform_test: false

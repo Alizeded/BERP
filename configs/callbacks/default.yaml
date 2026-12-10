@@ -1,0 +1,32 @@
+defaults:
+  - model_checkpoint
+  - early_stopping
+  - model_summary
+  - rich_progress_bar
+  - learning_rate_monitor
+  - _self_
+
+model_checkpoint:
+  dirpath: ${paths.output_dir}/checkpoints
+  filename: "epoch_{epoch:03d}"
+  monitor: ${oc.select:monitor_metric,"val/loss/total"}
+  mode: ${oc.select:monitor_mode,"min"}
+  save_last: True
+  auto_insert_metric_name: False
+  every_n_train_steps: 0
+  every_n_epochs: 1
+  save_on_train_epoch_end: False
+
+early_stopping:
+  monitor: ${oc.select:monitor_metric,"val/loss/total"}
+  min_delta: 1e-8
+  patience: 40
+  mode: ${oc.select:monitor_mode,"min"}
+  check_finite: True
+
+model_summary:
+  max_depth: -1
+
+learning_rate_monitor:
+  logging_interval: "step"
+  log_momentum: False

@@ -1,8 +1,5 @@
-from typing import Optional
-
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from nnAudio.features.mel import MFCC
 
 # def padding(x, n_frame_len):
@@ -79,12 +76,12 @@ class CRNN(nn.Module):
         self,
         ch_in: int = 1,
         ch_out: int = 4,
-        n_mfcc: Optional[int] = 128,
-        n_fft_mel: Optional[int] = 384,
-        n_mels: Optional[int] = 128,
-        hop_length_mel: Optional[int] = 192,
-        dropout_prob: Optional[float] = 0.5,
-        dist_src_est: Optional[bool] = False,
+        n_mfcc: int = 128,
+        n_fft_mel: int = 384,
+        n_mels: int = 128,
+        hop_length_mel: int = 192,
+        dropout_prob: float = 0.5,
+        dist_src_est: bool = False,
     ):
         super().__init__()
 

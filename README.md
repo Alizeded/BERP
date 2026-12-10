@@ -20,42 +20,39 @@ The implementation of Blind Estimator of Room Parameters (BERP) is Pytorch-based
 
 ### Pre-requisites
 
-```bash
-# Install miniconda
-wget https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh -O ~/miniconda3/miniconda.sh
-bash ~/miniconda3/miniconda.sh -b -u -p ~/miniconda3
-rm -rf ~/miniconda3/miniconda.sh
-
-# add conda to PATH
-echo "export PATH=~/miniconda3/bin:$PATH" >> ~/.zshrc
-source ~/.zshrc
-
-# initialize conda
-conda init zsh
-
-# create conda environment
-conda create -n acoustic-toolkit python=3.11.12
-conda activate acoustic-toolkit
-```
-
-### pdm installation
-
-#### For better dependency management, we use `pdm` as the package manager and deprecate `pip`. You can install `pdm` with the following command
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) (Python 3.11 or 3.12 is managed automatically by `uv`):
 
 ```bash
-pip install pdm
+curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
+
+### uv installation
 
 ```bash
 # clone project
 git clone https://github.com/Alizeded/BERP
 cd BERP
 
-# create conda environment and install dependencies
-pdm config venv.backend conda # choose the backend as conda, current we support torch==2.7.0
-pdm sync -G cu126 -G toolbox -G logging -G integration # default cuda is 12.6, you can change it to your, e.g. -G cu121
-# if you use the older cuda, use this to update pdm.lock
-pdm lock -G cu118 -G toolbox -G logging -G integration && pdm sync -G cu118 -G toolbox -G logging -G integration
+# install dependencies with CUDA 12.8 (also supports cu126 and cpu)
+uv sync --extra cu128 --extra toolbox --extra logging --extra integration
+
+# or install with CUDA 12.6
+uv sync --extra cu126 --extra toolbox --extra logging --extra integration
+
+# or CPU-only
+uv sync --extra cpu --extra toolbox --extra logging --extra integration
+
+# install development, linting, and type-checking tools (ruff, pytest, basedpyright)
+uv sync --extra cu128 --group dev
+```
+
+### Linting, type checking, and tests
+
+```bash
+uv run --only-group lint ruff check .
+uv run --only-group lint ruff format --check .
+uv run basedpyright
+uv run pytest
 ```
 
 ## Data download and preprocessing
@@ -68,47 +65,54 @@ https://jstorage.app.box.com/v/berp-datasets
 
 Then, unzip the data and put it in the `data` directory.
 
-Jupyter notebook `data_preprocessing.ipynb` and `mix_real_record_preprocess.py` in `notebook` folder and `synthesize_rir_speech` and `synthesize_speech_noise` in `script` folder detail the data preprocessing pipeline.
+`notebooks/dataset_preprocess.ipynb`, `notebooks/mix_real_record_preprocess.py`, and the unified CLI `scripts/synthesize.py` (`rir-speech`, `sim-rir-speech`, `mixed-speech`) implement the offline data preprocessing and synthesis pipeline.
 
 ## How to run
 
-Train model with the default configurations in `configs` folder.
+Train models with the unified `src/train.py` entrypoint and Hydra overrides for `model` and `data`:
 
 ```bash
-# train on single GPU (H100 as an example)
-# for unified module
-python src/train_jointRegressor.py trainer=gpu logger=wandb_jointRegressor callbacks=default_jointRegressor
+# Train the default unified BERP end-to-end model on mixed synthetic + real speech (single GPU)
+uv run python src/train.py trainer=gpu
 
-# for occupancy module
-python src/train_numEstimator.py trainer=gpu trainer.precision=bf16-mixed logger=wandb_numEstimator callbacks=default_numEstimator
+# Train BERP for a single target parameter (e.g. tr, sti, volume, dist_src)
+uv run python src/train.py model=berp_single +single_target=tr trainer=gpu
+
+# Train BERP linear-encoder ablation or hybrid SSIR model
+uv run python src/train.py model=berp_linear_encoder trainer=gpu
+uv run python src/train.py model=berp_hybrid data=reverb_hybrid_mixreal trainer=gpu
+
+# Train baseline models (e.g. CRNN, CNNMLP, FullCNN, REnet, TAECNN)
+uv run python src/train.py model=baseline_crnn data=reverb_baseline_mixreal trainer=gpu
+
+# Train the occupancy estimator
+uv run python src/train.py experiment=occupancy trainer=gpu
 ```
 
 ```bash
-# train on one node with multiple GPUs (2 GPUs as an example)
-# for unified module
-python src/train_jointRegressor.py trainer=ddp logger=wandb_jointRegressor callbacks=default_jointRegressor
-
-# for occupancy module
-python src/train_numEstimator.py trainer=ddp trainer.precision=bf16-mixed logger=wandb_numEstimator callbacks=default_numEstimator
+# Multi-GPU DDP training (2 GPUs)
+uv run python src/train.py trainer=ddp
+uv run python src/train.py experiment=occupancy trainer=ddp
 ```
 
 ## Configuration of training
 
-Please refer to `model`, `callback` and `logger` folder and `train.yaml` in `configs` directory for more details.
+Refer to `configs/model/`, `configs/data/`, `configs/callbacks/default.yaml`, `configs/logger/wandb.yaml`, and `configs/train.yaml` for all available presets and overrides.
 
-## Inference with the trained model
-
-```bash
-# default inference with MFCC featurization
-python src/inference_jointRegressor.py
-```
+## Evaluation and inference
 
 ```bash
-# default inference with MFCC featurization
-python src/inference_numEstimator.py
+# Evaluate a trained checkpoint on the configured test split
+uv run python src/eval.py ckpt_path=/path/to/checkpoint.ckpt
+uv run python src/eval.py model=berp_e2e data=reverb_e2e_real ckpt_path=/path/to/checkpoint.ckpt
+uv run python src/eval.py model=num_estimator data=mixed_speech ckpt_path=/path/to/checkpoint.ckpt
+
+# Run inference and save predictions (default: ${paths.output_dir}/predictions.pt)
+uv run python src/inference.py ckpt_path=/path/to/checkpoint.ckpt
+uv run python src/inference.py model=num_estimator data=mixed_speech ckpt_path=/path/to/checkpoint.ckpt pred_path=predictions_num_occ.pt
 ```
 
-More details about the inference can be found in `inference.yaml` in `configs` directory.
+More details about evaluation and inference options can be found in `configs/eval.yaml` and `configs/inference.yaml`.
 
 ## Weights are also available, you can download the weights from the following link:
 

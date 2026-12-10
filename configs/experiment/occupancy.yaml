@@ -1,0 +1,18 @@
+# @package _global_
+
+# to execute this experiment run:
+# uv run python src/train.py experiment=occupancy
+
+defaults:
+  - override /data: mixed_speech
+  - override /model: num_estimator
+
+task_name: "train_occupancy"
+
+tags: ["occupancy"]
+
+monitor_metric: "val/accuracy_best"
+monitor_mode: "max"
+
+trainer:
+  precision: bf16-mixed
