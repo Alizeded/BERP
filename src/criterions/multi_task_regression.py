@@ -5,13 +5,26 @@ import torch
 import torch.nn as nn
 from torchmetrics import PearsonCorrCoef
 
+from src.data.batch_layout import BatchLayout
 from src.utils.unitary_linear_norm import unitary_norm_inv
 
 
 def masked_temporal_mean(
-    pred: torch.Tensor, padding_mask: torch.Tensor | None = None
+    pred: torch.Tensor,
+    padding_mask: torch.Tensor | None = None,
+    *,
+    layout: BatchLayout | None = None,
 ) -> torch.Tensor:
     """Average frame-level predictions over valid (non-padded) time steps."""
+    if layout is not None and layout.packed:
+        shape = (layout.batch_size, *pred.shape[1:])
+        sums = pred.new_zeros(shape).index_add(
+            0, layout.sequence_ids(pred.device), pred
+        )
+        counts = layout.lengths(pred.device).to(pred.dtype).clamp_min(1)
+        return sums / counts.reshape(layout.batch_size, *((1,) * (pred.ndim - 1)))
+    if layout is not None:
+        padding_mask = layout.optional_padding_mask(pred.device)
     if pred.ndim == 1:
         return pred
 
@@ -76,23 +89,39 @@ class MultiTaskRegressionCriterion(nn.Module):
         predictions: Mapping[str, Any],
         groundtruth: Mapping[str, torch.Tensor],
         padding_mask: torch.Tensor | None = None,
+        *,
+        layout: BatchLayout | None = None,
     ) -> (
         dict[str, torch.Tensor]
         | tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]
     ):
         pred_map, resolved_mask = _unpack_predictions(predictions, padding_mask)
+        if layout is None:
+            layout = predictions.get("layout")
+        if layout is not None and not layout.packed:
+            resolved_mask = layout.optional_padding_mask(
+                next(iter(pred_map.values())).device
+            )
 
         if self.phase == "train":
             losses: dict[str, torch.Tensor] = {}
             for target in self.targets:
                 pred = pred_map[target].float()
                 gt = groundtruth[target].float()
-                if pred.ndim == 2:
+                if layout is not None and layout.packed:
+                    expanded = gt[layout.sequence_ids(gt.device)]
+                    losses[target] = (
+                        self.smooth_l1(pred, expanded) if pred.numel() else pred.sum()
+                    )
+                elif pred.ndim == 2:
                     gt_seq = gt.unsqueeze(1).expand_as(pred) if gt.ndim == 1 else gt
                     if resolved_mask is not None and resolved_mask.any():
                         valid = ~resolved_mask.bool()
-                        losses[target] = self.smooth_l1(
-                            pred.masked_select(valid), gt_seq.masked_select(valid)
+                        valid_pred = pred.masked_select(valid)
+                        losses[target] = (
+                            self.smooth_l1(valid_pred, gt_seq.masked_select(valid))
+                            if valid_pred.numel()
+                            else valid_pred.sum()
                         )
                     else:
                         losses[target] = self.smooth_l1(pred, gt_seq)
@@ -103,7 +132,9 @@ class MultiTaskRegressionCriterion(nn.Module):
         l1_losses: dict[str, torch.Tensor] = {}
         corrcoefs: dict[str, torch.Tensor] = {}
         for target in self.targets:
-            pred_u = masked_temporal_mean(pred_map[target].float(), resolved_mask)
+            pred_u = masked_temporal_mean(
+                pred_map[target].float(), resolved_mask, layout=layout
+            )
             if target in self.norm_span:
                 lb, ub = self.norm_span[target]
                 pred_u = unitary_norm_inv(pred_u, lb=lb, ub=ub)

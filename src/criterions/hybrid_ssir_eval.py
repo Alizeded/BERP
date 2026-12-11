@@ -11,6 +11,7 @@ from src.criterions.multi_task_regression import (
     masked_temporal_mean,
     safe_pearson,
 )
+from src.data.batch_layout import BatchLayout
 from src.utils.AcousticParameterUtils import (
     AcousticParameterAnalyzer,
     SparseStochasticIRModel,
@@ -71,13 +72,25 @@ class HybridSSIREvalAdapter(nn.Module):
         predictions: Mapping[str, Any],
         groundtruth: Mapping[str, torch.Tensor],
         padding_mask: torch.Tensor | None = None,
+        *,
+        layout: BatchLayout | None = None,
     ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
         pred_map, resolved_mask = _unpack_predictions(predictions, padding_mask)
+        if layout is None:
+            layout = predictions.get("layout")
 
-        th_hat = masked_temporal_mean(pred_map["Th"].float(), resolved_mask)
-        tt_hat = masked_temporal_mean(pred_map["Tt"].float(), resolved_mask)
-        volume_hat = masked_temporal_mean(pred_map["volume"].float(), resolved_mask)
-        dist_src_hat = masked_temporal_mean(pred_map["dist_src"].float(), resolved_mask)
+        th_hat = masked_temporal_mean(
+            pred_map["Th"].float(), resolved_mask, layout=layout
+        )
+        tt_hat = masked_temporal_mean(
+            pred_map["Tt"].float(), resolved_mask, layout=layout
+        )
+        volume_hat = masked_temporal_mean(
+            pred_map["volume"].float(), resolved_mask, layout=layout
+        )
+        dist_src_hat = masked_temporal_mean(
+            pred_map["dist_src"].float(), resolved_mask, layout=layout
+        )
 
         device = th_hat.device
         batch_size = th_hat.shape[0]

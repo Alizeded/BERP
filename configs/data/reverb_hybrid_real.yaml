@@ -36,3 +36,17 @@ batch_size: 24
 shuffle: true
 num_workers: 4
 pin_memory: true
+
+
+# Opt into length-aware batches during training; evaluation remains fixed-size.
+batching:
+  mode: fixed
+  max_tokens: null
+  max_sentences: null
+  token_count_method: auto
+  bucket_size: 512
+  seed: ${oc.select:seed,0}
+  required_batch_size_multiple: 1
+  shuffle_batches: false
+  drop_last: false
+collation: padded

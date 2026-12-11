@@ -1,7 +1,7 @@
 _target_: src.network.numEstimator_module.numEstimatorModule
 
 optimizer:
-  _target_: torch.optim.RAdam
+  _target_: torch.optim.AdamW
   _partial_: true
   lr: 2e-4
   betas: [0.9, 0.98]

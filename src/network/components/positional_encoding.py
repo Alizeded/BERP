@@ -5,6 +5,8 @@ import torch.nn as nn
 from einops import rearrange
 from torch import Tensor
 
+from src.data.batch_layout import BatchLayout
+
 
 def fixed_pos_embedding(x):
     """Fixed positional embedding for sinusoidal positional encoding."""
@@ -74,6 +76,28 @@ class XPOS(nn.Module):
 
         x = apply_rotary_pos_emb(x, sin, cos, scale)
         return x
+
+    def forward_packed(
+        self, x: Tensor, layout: BatchLayout, downscale: bool = False
+    ) -> Tensor:
+        """Apply XPOS to [N, H, D], resetting position and scale per utterance."""
+        positions = layout.position_indices(x.device)
+        lengths = layout.lengths(x.device)[layout.sequence_ids(x.device)]
+        centered = positions - (lengths + 1) // 2
+        scale = self.scale ** (centered.to(self.scale)[:, None] / self.scale_base)
+        if downscale:
+            scale = scale.reciprocal()
+        inv_freq = 1.0 / (
+            10000
+            ** (
+                torch.arange(self.head_dim // 2, device=x.device, dtype=torch.float32)
+                / (self.head_dim // 2)
+            )
+        )
+        angles = positions.float()[:, None] * inv_freq[None, :]
+        return apply_rotary_pos_emb(
+            x.transpose(0, 1), angles.sin().to(x), angles.cos().to(x), scale.to(x)
+        ).transpose(0, 1)
 
 
 class RelPosEncoding(nn.Module):

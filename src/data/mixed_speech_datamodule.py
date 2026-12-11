@@ -1,19 +1,19 @@
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from functools import partial
 from math import ceil
 from typing import Any
 
 import pandas as pd
 import torch
 from lightning import LightningDataModule
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Sampler
 
-from src.data.audio_features import (
-    build_feature_extractor,
-    collate_audio_features,
-    collate_padded_sequences,
-)
+from src.data.audio_features import build_feature_extractor
+from src.data.collators import collate_audio, collate_sequences
 from src.data.components.mixed_speech_dataset import MixedSpeechDataset
+from src.training.lightning import evaluation_sampler, train_batch_sampler
+from src.training.samplers import BatchingConfig
 
 _STAGE_TO_SPLITS: dict[str | None, tuple[str, ...]] = {
     None: ("train", "val", "test"),
@@ -46,6 +46,8 @@ class MixedSpeechDataModule(LightningDataModule):
         uniform_test: bool = False,
         num_workers: int | None = (os.cpu_count() or 1) - 1,
         pin_memory: bool = False,
+        batching: Mapping[str, Any] | None = None,
+        collation: str = "padded",
     ) -> None:
         super().__init__()
         self.save_hyperparameters(logger=False)
@@ -68,6 +70,10 @@ class MixedSpeechDataModule(LightningDataModule):
         self.uniform_test = uniform_test
         self.num_workers = resolved_workers
         self.pin_memory = pin_memory
+        self.batching = BatchingConfig(**dict(batching or {}))
+        if collation not in ("padded", "packed"):
+            raise ValueError(f"Unknown collation mode: {collation}")
+        self.packed = collation == "packed"
 
         self.feature_extractor = build_feature_extractor(
             feat_type=feat_type,
@@ -142,6 +148,8 @@ class MixedSpeechDataModule(LightningDataModule):
                     feat=self.mixed_speech_train,
                     label=self.label_train,
                     feature_extractor=self.feature_extractor,
+                    max_sample_len=self.max_sample_len,
+                    hop_length=self.clip_length,
                 )
             elif split == "val" and self.data_val is None:
                 self.mixed_speech_val, self.label_val = self._read_split_manifest("val")
@@ -149,6 +157,8 @@ class MixedSpeechDataModule(LightningDataModule):
                     feat=self.mixed_speech_val,
                     label=self.label_val,
                     feature_extractor=self.feature_extractor,
+                    max_sample_len=self.max_sample_len,
+                    hop_length=self.clip_length,
                 )
             elif split == "test" and self.data_test is None:
                 self.mixed_speech_test, self.label_test = self._read_split_manifest(
@@ -158,6 +168,8 @@ class MixedSpeechDataModule(LightningDataModule):
                     feat=self.mixed_speech_test,
                     label=self.label_test,
                     feature_extractor=self.feature_extractor,
+                    max_sample_len=self.max_sample_len,
+                    hop_length=self.clip_length,
                 )
 
     def downsample_frame(self, x: torch.Tensor, frame_len: int = 256) -> torch.Tensor:
@@ -173,36 +185,49 @@ class MixedSpeechDataModule(LightningDataModule):
             frame_aggregated[n] = frame
         return frame_aggregated
 
-    def collate_fn(self, batch: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    def collate_fn(
+        self, batch: Sequence[dict[str, Any]], *, dynamic_batch: bool = False
+    ) -> dict[str, Any]:
         sources = [sample["feat"] for sample in batch]
         labels = [
             self.downsample_frame(sample["label"], self.clip_length) for sample in batch
         ]
 
-        collated_sources, padding_mask = collate_audio_features(
+        collated_sources, layout = collate_audio(
             sources=sources,
             max_sample_len=self.max_sample_len,
             hop_length=self.clip_length,
             has_feature_extractor=self.feature_extractor is not None,
+            packed=self.packed,
         )
-        collated_labels, label_padding_mask = collate_padded_sequences(
+        collated_labels, target_layout = collate_sequences(
             labels,
             max_length=ceil(self.max_sample_len / self.clip_length),
+            packed=self.packed,
         )
 
         return {
+            "dynamic_batch": dynamic_batch,
             "groundtruth": {
                 "target": collated_labels,
-                "target_padding_mask": label_padding_mask,
+                "target_padding_mask": None
+                if target_layout.packed
+                else target_layout.padding_mask(),
+                "target_layout": target_layout,
             },
             "net_input": {
                 "source": collated_sources,
-                "padding_mask": padding_mask,
+                "padding_mask": None if layout.packed else layout.padding_mask(),
+                "layout": layout,
             },
         }
 
     def _make_dataloader(
-        self, dataset: MixedSpeechDataset, *, shuffle: bool
+        self,
+        dataset: MixedSpeechDataset,
+        *,
+        shuffle: bool,
+        sampler: Sampler[int] | None = None,
     ) -> DataLoader[dict[str, Any]]:
         return DataLoader(
             dataset=dataset,
@@ -210,13 +235,29 @@ class MixedSpeechDataModule(LightningDataModule):
             num_workers=self.num_workers,
             collate_fn=self.collate_fn,
             pin_memory=self.pin_memory,
-            shuffle=shuffle,
+            shuffle=shuffle if sampler is None else False,
+            sampler=sampler,
         )
 
     def train_dataloader(self) -> DataLoader[dict[str, Any]]:
         if self.data_train is None:
             raise RuntimeError(
                 "Train dataset is not initialized; call setup('fit') first."
+            )
+        if self.batching.dynamic:
+            return DataLoader(
+                self.data_train,
+                batch_sampler=train_batch_sampler(
+                    self.data_train.sizes,
+                    self.batching,
+                    batch_size=self.batch_size,
+                    packed=self.packed,
+                    shuffle=self.shuffle,
+                    trainer=self.trainer,
+                ),
+                collate_fn=partial(self.collate_fn, dynamic_batch=True),
+                num_workers=self.num_workers,
+                pin_memory=self.pin_memory,
             )
         return self._make_dataloader(self.data_train, shuffle=self.shuffle)
 
@@ -225,18 +266,32 @@ class MixedSpeechDataModule(LightningDataModule):
             raise RuntimeError(
                 "Validation dataset is not initialized; call setup('fit'|'validate') first."
             )
-        return self._make_dataloader(self.data_val, shuffle=False)
+        return self._make_dataloader(
+            self.data_val,
+            shuffle=False,
+            sampler=evaluation_sampler(self.data_val, self.batching, self.trainer),
+        )
 
     def test_dataloader(self) -> DataLoader[dict[str, Any]]:
         if self.data_test is None:
             raise RuntimeError(
                 "Test dataset is not initialized; call setup('test') first."
             )
-        return self._make_dataloader(self.data_test, shuffle=False)
+        return self._make_dataloader(
+            self.data_test,
+            shuffle=False,
+            sampler=evaluation_sampler(self.data_test, self.batching, self.trainer),
+        )
 
     def predict_dataloader(self) -> DataLoader[dict[str, Any]]:
         if self.data_test is None:
             raise RuntimeError(
                 "Predict dataset is not initialized; call setup('predict'|'test') first."
             )
-        return self._make_dataloader(self.data_test, shuffle=False)
+        return self._make_dataloader(
+            self.data_test,
+            shuffle=False,
+            sampler=evaluation_sampler(
+                self.data_test, self.batching, self.trainer, predict=True
+            ),
+        )

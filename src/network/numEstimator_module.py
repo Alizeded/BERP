@@ -9,7 +9,9 @@ from src.criterions.label_smoothed_cross_entropy import (
     LabelSmoothedCrossEntropyCriterion,
     smooth,
 )
+from src.data.batch_layout import BatchLayout
 from src.network.optim import build_optimizer_config
+from src.training.loss_normalization import distributed_mean_scale
 
 # ========================= numEstimator Module =========================
 
@@ -102,17 +104,32 @@ class numEstimatorModule(LightningModule):
         self.automatic_optimization = True
 
     def forward(
-        self, source: torch.Tensor, padding_mask: torch.Tensor
-    ) -> dict[str, torch.Tensor]:
+        self,
+        source: torch.Tensor,
+        padding_mask: torch.Tensor | None = None,
+        layout: BatchLayout | None = None,
+    ) -> dict[str, Any]:
         """Perform a forward pass through the model self.numEstimator.
         and self.numEstimator.
 
         :param x: A tensor of mixed audio.
         :return: A tensor of predicted logits.
         """
-        net_output = self.numEstimator(source, padding_mask)
+        net_output = self.numEstimator(source, padding_mask, layout=layout)
 
         return net_output
+
+    @staticmethod
+    def _padded_targets(
+        batch: dict[str, Any],
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        targets = batch["groundtruth"]
+        layout = targets.get("target_layout")
+        if isinstance(layout, BatchLayout):
+            return layout.to_padded(targets["target"]), layout.as_padded().padding_mask(
+                targets["target"].device
+            )
+        return targets["target"], targets["target_padding_mask"]
 
     def model_step(
         self,
@@ -135,16 +152,30 @@ class numEstimatorModule(LightningModule):
         log_prob = self.numEstimator.get_normalized_probs(net_output, log_prob=True)
         optim_cfg = self.hparams.get("optim_cfg") or {}
         smooth_window = int(optim_cfg.get("smooth_window") or 64)
+        targets, target_mask = self._padded_targets(batch)
         loss, l1, accu, f1 = self.criterion(
             log_prob,
-            batch["groundtruth"]["target"],
+            targets,
             net_output["padding_mask"],
-            batch["groundtruth"]["target_padding_mask"],
+            target_mask,
             reduce=True,
             smooth=smooth,
             smooth_window=smooth_window,
         )
 
+        if batch.get("dynamic_batch") and self.training:
+            layout = net_output.get("layout")
+            target_layout = batch["groundtruth"].get("target_layout")
+            if isinstance(layout, BatchLayout) and isinstance(
+                target_layout, BatchLayout
+            ):
+                count = sum(
+                    min(a, b)
+                    for a, b in zip(
+                        layout.seq_lens, target_layout.seq_lens, strict=True
+                    )
+                )
+                loss = loss * distributed_mean_scale(count, loss)
         return log_prob, loss, l1, accu, f1
 
     def on_train_start(self) -> None:
@@ -392,8 +423,7 @@ class numEstimatorModule(LightningModule):
         :return: A Dict containing the model predictions.
         """
         del batch_idx, dataloader_idx
-        groundtruth = batch["groundtruth"]["target"]
-        padding_mask = batch["groundtruth"]["target_padding_mask"]
+        groundtruth, padding_mask = self._padded_targets(batch)
         log_prob, _, _, _, _ = self.model_step(batch)
 
         pred_label = torch.argmax(log_prob, dim=-1)  # B T C -> B T

@@ -155,3 +155,6 @@ configs/local/default.yaml
 
 # Aim logging
 .aim
+
+# Internal research plans and notes
+/doc/

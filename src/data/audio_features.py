@@ -1,6 +1,5 @@
 import os
 from collections.abc import Sequence
-from math import ceil
 
 import soundfile as sf
 import torch
@@ -10,6 +9,8 @@ import torchaudio
 from nnAudio.features.gammatone import Gammatonegram
 from nnAudio.features.mel import MFCC, MelSpectrogram
 from nnAudio.features.stft import STFT
+
+from src.data.collators import collate_audio, collate_sequences
 
 
 def build_feature_extractor(
@@ -113,31 +114,8 @@ def collate_padded_sequences(
     max_length: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Pad or crop a batch of 1D/2D sequences along their trailing time axis."""
-    if not sequences:
-        raise ValueError("Cannot collate an empty batch")
-
-    sizes = [seq.shape[-1] for seq in sequences]
-    target_size = min(max(sizes), max_length)
-
-    collated = sequences[0].new_zeros(
-        (len(sequences), *sequences[0].shape[:-1], target_size)
-    )
-    padding_mask = torch.zeros(
-        (len(sequences), target_size),
-        dtype=torch.bool,
-        device=sequences[0].device,
-    )
-
-    for i, (seq, size) in enumerate(zip(sequences, sizes, strict=True)):
-        if size < target_size:
-            collated[i, ..., :size] = seq
-            padding_mask[i, size:] = True
-        elif size == target_size:
-            collated[i] = seq
-        else:
-            collated[i] = crop_to_max_size(seq, target_size, time_dim=-1)
-
-    return collated, padding_mask
+    collated, layout = collate_sequences(sequences, max_length=max_length)
+    return collated, layout.padding_mask(collated.device)
 
 
 def collate_audio_features(
@@ -147,7 +125,30 @@ def collate_audio_features(
     has_feature_extractor: bool,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Collate waveform ``[T]`` or spectral ``[C, T]`` tensors with boolean padding mask."""
-    max_length = (
-        ceil(max_sample_len / hop_length) if has_feature_extractor else max_sample_len
+    collated, layout = collate_audio(
+        sources,
+        max_sample_len=max_sample_len,
+        hop_length=hop_length,
+        has_feature_extractor=has_feature_extractor,
     )
-    return collate_padded_sequences(sources, max_length=max_length)
+    return collated, layout.padding_mask(collated.device)
+
+
+def audio_feature_length(
+    num_samples: int,
+    *,
+    max_sample_len: int,
+    hop_length: int,
+    has_feature_extractor: bool,
+) -> int:
+    """Length after centered nnAudio frame extraction and collator clipping."""
+    if not has_feature_extractor:
+        return min(num_samples, max_sample_len)
+    return min(
+        num_samples // hop_length + 1, (max_sample_len + hop_length - 1) // hop_length
+    )
+
+
+def audio_num_samples(path: str) -> int:
+    """Read frame metadata without decoding the waveform."""
+    return int(sf.info(path).frames)

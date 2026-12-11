@@ -100,6 +100,43 @@ uv run python src/train.py experiment=occupancy trainer=ddp
 
 Refer to `configs/model/`, `configs/data/`, `configs/callbacks/default.yaml`, `configs/logger/wandb.yaml`, and `configs/train.yaml` for all available presets and overrides.
 
+### Length-aware batching and packed sequences
+
+Fixed padded batches remain the default. To group audio by length and limit the number of frames per training batch, run:
+
+```bash
+uv run python src/train.py trainer=gpu data.batching.mode=dynamic \
+    data.batching.max_tokens=12000 data.batching.max_sentences=48 \
+    data.batching.bucket_size=512
+```
+
+To also use packed sequences in the BERP Conformer and occupancy estimator:
+
+```bash
+uv run python src/train.py trainer=gpu data.batching.mode=dynamic \
+    data.batching.max_tokens=12000 data.batching.max_sentences=48 \
+    data.collation=packed
+```
+
+- `max_tokens` counts input frames per device for spectral features, or samples per device for raw waveforms. It must be at least as large as the longest clipped example. With `token_count_method=auto`, padded batches count `B * max(T)` and packed batches count `sum(T)`. Use `max_length` for a conservative packed budget when convolution memory dominates.
+- `max_sentences` caps the number of examples. If unset, it defaults to `data.batch_size`. Set `bucket_size=0` to disable length bucketing. With weighted sampling, lengths are sorted inside consecutive weighted draw windows rather than globally, preserving the weighted order between windows.
+- `BatchLayout` tracks the lengths and offsets for both representations. Packed XPOS attention uses block-diagonal xFormers attention when supported, or per-utterance PyTorch SDPA otherwise. The waveform prenet and temporal convolutions use separate padded rows. Batch normalization ignores padded frames. Existing checkpoint parameters still load, but outputs can differ near sequence boundaries because padding no longer affects convolution or normalization.
+- Dynamic batching changes training only. Validation, test, and prediction retain their fixed batch size and ordering. Packed collation can also be used for these stages. Baseline CNN and RNN models still compute on padded tensors, so prefer padded collation for baselines.
+- The training entrypoint disables Lightning's automatic distributed sampler and reloads dynamic loaders each epoch. Custom `Trainer` callers must set `use_distributed_sampler=False` and `reload_dataloaders_every_n_epochs=1`. Use a DDP strategy with unused-parameter detection for the existing encoder; the `trainer=ddp` preset uses FSDP. A shared seed produces the same epoch plan on all ranks. If the last group has fewer examples than ranks, the sampler repeats examples unless `data.batching.drop_last=true`.
+- Epoch plans are reproducible on resume with the same data, world size, and seed. Exact mid-epoch data cursor restoration is not supported. For the occupancy estimator, set `+model.optim_cfg.max_steps` if you need an exact step-based schedule rather than Lightning's estimate for variable-length epochs.
+
+#### Lightning integration
+
+Training-specific batch planning, Trainer options, and distributed loss normalization live in `src/training/`. Shared collation and `BatchLayout` remain in `src/data/`.
+
+The data modules use Lightning's existing hooks rather than a custom training loop:
+
+1. `setup(stage)` creates the requested datasets. Length metadata is read lazily when dynamic training needs it.
+2. `train_dataloader()` reads `trainer.current_epoch`, `global_rank`, and `world_size`. It returns a DataLoader with an epoch-specific `DynamicBatchSampler`. The sampler builds the global batch plan before Lightning queries the loader length.
+3. Lightning reloads the dynamic loader every epoch. Its own sampler-epoch handling calls `set_epoch(epoch)` on the nested `LengthBucketSampler`. A custom `on_train_epoch_start` callback would run after the loader length was calculated, which is too late to change the number of batches.
+4. `training_step()` computes the task loss with frame or utterance counts for distributed normalization. Lightning owns backpropagation, optimizer updates, and checkpointing.
+5. `val_dataloader()`, `test_dataloader()`, and `predict_dataloader()` keep fixed batches and shard samples when the dynamic training adapter owns distributed sampling.
+
 ## Evaluation and inference
 
 ```bash

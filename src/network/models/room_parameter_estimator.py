@@ -4,6 +4,8 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from src.data.batch_layout import BatchLayout
+from src.network.components.audio_layout import prepare_audio_features
 from src.network.components.conv_prenet import ConvFeatureExtractionModel
 from src.network.components.parametric_predictor import ParametricPredictor
 from src.network.components.room_feature_encoder import RoomFeatureEncoder
@@ -136,80 +138,63 @@ class RoomParameterEstimator(nn.Module):
                 {target: nn.Linear(embed_dim, ch_out) for target in self.targets}
             )
 
-    def _get_feat_extract_output_lengths(
-        self, input_lengths: torch.Tensor
-    ) -> torch.Tensor:
-        """Compute downsampled frame counts across the waveform conv prenet."""
-        lengths = input_lengths.to(torch.long)
-        for layer in self.conv_feature_layers:
-            kernel_size = int(layer[1])
-            stride = int(layer[2])
-            lengths = (
-                torch.div(lengths - kernel_size, stride, rounding_mode="floor") + 1
-            )
-        return lengths.clamp(min=0)
-
-    def _compute_encoder_padding_mask(
-        self, padding_mask: torch.Tensor | None, encoded_len: int
-    ) -> torch.Tensor | None:
-        if padding_mask is None or not padding_mask.any():
-            return None
-
-        if self.feature_extractor is None:
-            return padding_mask.bool()
-
-        input_lengths = (~padding_mask.bool()).long().sum(dim=-1)
-        output_lengths = self._get_feat_extract_output_lengths(input_lengths).clamp(
-            min=0, max=encoded_len
-        )
-        positions = torch.arange(encoded_len, device=padding_mask.device).unsqueeze(0)
-        out_mask = positions >= output_lengths.unsqueeze(1)
-        if not out_mask.any():
-            return None
-        return out_mask
-
     def forward(
-        self, source: torch.Tensor, padding_mask: torch.Tensor | None = None
+        self,
+        source: torch.Tensor,
+        padding_mask: torch.Tensor | None = None,
+        layout: BatchLayout | None = None,
     ) -> dict[str, Any]:
-        """Encode audio inputs and predict per-target sequences."""
-        if self.feature_extractor is not None:
-            features = self.feature_extractor(source)
-        else:
-            features = source
-
-        x = features.permute(0, 2, 1)  # [B, C, T_enc] -> [B, T_enc, C]
-
+        """Encode both padded and packed audio using the same sequence geometry."""
+        explicit_layout = layout is not None
+        x, encoder_layout = prepare_audio_features(
+            source,
+            layout,
+            padding_mask,
+            self.feature_extractor,
+            self.conv_feature_layers,
+        )
         if self.feat_proj is not None:
             x = self.feat_proj(x)
-
         x = self.layer_norm(x)
-
-        encoder_padding_mask = self._compute_encoder_padding_mask(
-            padding_mask, x.shape[1]
-        )
-        encoded = self.encoder(x, encoder_padding_mask)
+        encoded = self.encoder(x, layout=encoder_layout)
 
         predictions: dict[str, torch.Tensor] = {}
+        output_layout = encoder_layout
         if self.decoder_type == "parametric_predictor":
-            for target in self.targets:
-                predictions[target] = self.predictors[target](encoded)
             first_predictor = self.predictors[self.targets[0]]
             assert isinstance(first_predictor, ParametricPredictor)
-            output_len = predictions[self.targets[0]].shape[1]
-            output_padding_mask = first_predictor.compute_output_padding_mask(
-                encoder_padding_mask, output_len
+            lengths = tuple(
+                first_predictor.compute_output_lengths(
+                    encoder_layout.lengths()
+                ).tolist()
             )
+            width = int(
+                first_predictor.compute_output_lengths(
+                    torch.tensor([encoder_layout.max_seq_len])
+                )[0]
+            )
+            if not any(lengths):
+                raise ValueError(
+                    "No utterance is long enough for the parametric predictor"
+                )
+            output_layout = BatchLayout(lengths, encoder_layout.packed, width)
+            for target in self.targets:
+                predictions[target] = self.predictors[target](encoded, encoder_layout)
         else:
             for target in self.targets:
                 pred = self.predictors[target](encoded)
                 if self.ch_out == 1:
                     pred = pred.squeeze(-1)
                 predictions[target] = pred
-            output_padding_mask = encoder_padding_mask
-
-        return {
+        result = {
             "predictions": predictions,
-            "padding_mask": output_padding_mask,
-            "encoder_padding_mask": encoder_padding_mask,
+            "padding_mask": output_layout.optional_padding_mask(encoded.device),
+            "encoder_padding_mask": encoder_layout.optional_padding_mask(
+                encoded.device
+            ),
             "encoder_out": encoded,
         }
+        if explicit_layout:
+            result["layout"] = output_layout
+            result["encoder_layout"] = encoder_layout
+        return result

@@ -1,6 +1,9 @@
 import torch
 import torch.nn as nn
 
+from src.data.batch_layout import BatchLayout
+from src.network.components.audio_layout import conv_lengths
+
 
 class ConvLayerNorm(nn.Module):
     """Channel-first Layer Normalization module for 1D convolutional stacks."""
@@ -121,12 +124,34 @@ class ParametricPredictor(nn.Module):
             return None
         return out_mask
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Predict frame-level parameters from ``[B, T, in_dim]`` encoder features."""
-        x = x.permute(0, 2, 1)  # [batch, len, ch] -> [batch, ch, len]
+    def forward(
+        self, x: torch.Tensor, layout: BatchLayout | None = None
+    ) -> torch.Tensor:
+        """Predict in the input representation, isolating each temporal convolution."""
+        if layout is None:
+            x = x.transpose(1, 2)
+            for layer in self.conv:
+                x = layer(x)
+            return self.linear(x.transpose(1, 2)).squeeze(-1)
+
+        current = layout.as_padded()
+        x = layout.to_padded(x)
         for layer in self.conv:
-            x = layer(x)  # [batch, ch, len]
-
-        x = self.linear(x.permute(0, 2, 1))  # [batch, ch, len] -> [batch, len, out_dim]
-
-        return x.squeeze(-1)  # [batch, len] or [batch, len, out_dim]
+            for mod in layer.children():
+                if isinstance(mod, nn.Conv1d):
+                    assert isinstance(mod.padding, tuple)
+                    x = mod(current.zero_padding(x).transpose(1, 2)).transpose(1, 2)
+                    lengths = conv_lengths(
+                        current.seq_lens,
+                        mod.kernel_size[0],
+                        mod.stride[0],
+                        mod.padding[0],
+                        mod.dilation[0],
+                    )
+                    current = BatchLayout(lengths, padded_width=x.shape[1])
+                elif isinstance(mod, ConvLayerNorm):
+                    x = mod(x.transpose(1, 2)).transpose(1, 2)
+                else:
+                    x = mod(x)
+        result = self.linear(x).squeeze(-1)
+        return current.pack(result) if layout.packed else current.zero_padding(result)

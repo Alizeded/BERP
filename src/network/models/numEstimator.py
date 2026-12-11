@@ -1,9 +1,12 @@
 from collections.abc import Sequence
+from typing import Any
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from src.data.batch_layout import BatchLayout
+from src.network.components.audio_layout import prepare_audio_features
 from src.network.components.conv_prenet import ConvFeatureExtractionModel
 from src.network.components.room_feature_encoder import RoomFeatureEncoder
 
@@ -77,71 +80,44 @@ class NumOccEstimator(nn.Module):
 
         self.classifier = nn.Linear(embed_dim, ch_out)
 
-    def _get_feat_extract_output_lengths(
-        self, input_lengths: torch.Tensor
-    ) -> torch.Tensor:
-        """Compute the output sequence lengths of the convolutional prenet."""
-
-        def _conv_out_length(
-            input_length: torch.Tensor, kernel_size: int, stride: int
-        ) -> torch.Tensor:
-            return torch.floor((input_length - kernel_size) / stride + 1)
-
-        for layer in self.conv_feature_layers:
-            input_lengths = _conv_out_length(
-                input_lengths,
-                layer[1],
-                layer[2],
-            )
-
-        return input_lengths.to(torch.long)
-
     def forward(
-        self, source: torch.Tensor, padding_mask: torch.Tensor | None = None
-    ) -> dict[str, torch.Tensor | None]:
-        """Encode audio features and predict frame-level occupancy logits."""
-        if self.feature_extractor is not None:
-            features = self.feature_extractor(source)
-        else:
-            features = source
-
-        x = features.permute(0, 2, 1)  # [batch, ch_in, len] -> [batch, len, ch_in]
-
+        self,
+        source: torch.Tensor,
+        padding_mask: torch.Tensor | None = None,
+        layout: BatchLayout | None = None,
+    ) -> dict[str, Any]:
+        """Classify frames in either layout; expose the output geometry."""
+        explicit_layout = layout is not None
+        x, output_layout = prepare_audio_features(
+            source,
+            layout,
+            padding_mask,
+            self.feature_extractor,
+            self.conv_feature_layers,
+        )
         if self.feat_proj is not None:
             x = self.feat_proj(x)
-
         x = self.layer_norm(x)
+        x = self.encoder(x, layout=output_layout)
+        result = {
+            "logits": self.classifier(x),
+            "padding_mask": output_layout.optional_padding_mask(x.device),
+        }
+        if explicit_layout:
+            result["layout"] = output_layout
+        return result
 
-        if (
-            padding_mask is not None
-            and padding_mask.any()
-            and self.feature_extractor is not None
-        ):
-            input_lengths = (1 - padding_mask.long()).sum(-1)
-            output_lengths = self._get_feat_extract_output_lengths(input_lengths)
-
-            new_mask = torch.zeros(x.shape[:2], dtype=x.dtype, device=x.device)
-            new_mask[
-                (
-                    torch.arange(new_mask.shape[0], device=new_mask.device),
-                    output_lengths - 1,
-                )
-            ] = 1
-            padding_mask = (1 - new_mask.flip([-1]).cumsum(-1).flip([-1])).bool()
-
-        if padding_mask is not None and not padding_mask.any():
-            padding_mask = None
-
-        x = self.encoder(x, padding_mask)
-        x = self.classifier(x)
-
-        return {"logits": x, "padding_mask": padding_mask}
-
-    def get_logits(self, net_output: dict[str, torch.Tensor | None]) -> torch.Tensor:
+    def get_logits(self, net_output: dict[str, Any]) -> torch.Tensor:
         """Mask out padded positions by forcing class-0 logits on padded frames."""
         logits = net_output["logits"]
         assert logits is not None
 
+        layout = net_output.get("layout")
+        if isinstance(layout, BatchLayout) and layout.packed:
+            logits = layout.unpack(logits)
+            net_output["padding_mask"] = layout.as_padded().optional_padding_mask(
+                logits.device
+            )
         padding_mask = net_output["padding_mask"]
         if padding_mask is not None and padding_mask.any():
             number_of_classes = logits.size(-1)
@@ -154,12 +130,14 @@ class NumOccEstimator(nn.Module):
                 padding_mask = F.pad(padding_mask, (1, 0), value=False)
                 net_output["padding_mask"] = padding_mask
 
-            logits[padding_mask] = masking_tensor.type_as(logits)
+            logits = torch.where(
+                padding_mask.unsqueeze(-1), masking_tensor.type_as(logits), logits
+            )
 
         return logits
 
     def get_normalized_probs(
-        self, net_output: dict[str, torch.Tensor | None], log_prob: bool
+        self, net_output: dict[str, Any], log_prob: bool
     ) -> torch.Tensor:
         """Compute softmax or log-softmax class probabilities from network outputs."""
         logits = self.get_logits(net_output)

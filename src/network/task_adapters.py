@@ -12,10 +12,12 @@ from src.criterions.multi_task_regression import (
     masked_temporal_mean,
     safe_pearson,
 )
+from src.data.batch_layout import BatchLayout
 from src.network.models.room_parameter_estimator import (
     CANONICAL_E2E_TARGETS,
     HYBRID_TARGETS,
 )
+from src.training.loss_normalization import distributed_mean_scale, distributed_rmse
 from src.utils.unitary_linear_norm import unitary_norm_inv
 
 
@@ -53,7 +55,13 @@ def _extract_net_input(batch: Mapping[str, Any]) -> dict[str, Any]:
 
 def _extract_raw_tensor(batch: Mapping[str, Any]) -> torch.Tensor:
     if "net_input" in batch:
-        return batch["net_input"]["source"]
+        inputs = batch["net_input"]
+        source = inputs["source"]
+        layout = inputs.get("layout")
+        if isinstance(layout, BatchLayout) and layout.packed:
+            # Baselines use channel-first padded tensors, even with packed collation.
+            return layout.unpack(source).movedim(1, -1)
+        return source
     return batch["raw"]
 
 
@@ -62,6 +70,16 @@ def _extract_groundtruth(batch: Mapping[str, Any]) -> Mapping[str, torch.Tensor]
     if isinstance(gt, Mapping):
         return gt
     return batch
+
+
+def _scale_utterance_losses(
+    batch: Mapping[str, Any], losses: dict[str, torch.Tensor]
+) -> dict[str, torch.Tensor]:
+    if not batch.get("dynamic_batch"):
+        return losses
+    count = next(iter(_extract_groundtruth(batch).values())).shape[0]
+    scale = distributed_mean_scale(count, next(iter(losses.values())))
+    return {target: loss * scale for target, loss in losses.items()}
 
 
 class MaskedFrameAdapter(TaskAdapter):
@@ -113,9 +131,18 @@ class MaskedFrameAdapter(TaskAdapter):
         out = net(**_extract_net_input(batch))
         criterion = self._criterion_for("train", targets)
         result = criterion(
-            out["predictions"], _extract_groundtruth(batch), out.get("padding_mask")
+            out["predictions"],
+            _extract_groundtruth(batch),
+            out.get("padding_mask"),
+            layout=out.get("layout"),
         )
         assert isinstance(result, dict)
+        layout = out.get("layout")
+        if batch.get("dynamic_batch") and isinstance(layout, BatchLayout):
+            scale = distributed_mean_scale(
+                layout.num_elements, next(iter(result.values()))
+            )
+            result = {target: loss * scale for target, loss in result.items()}
         return result
 
     def eval_metrics(
@@ -128,7 +155,10 @@ class MaskedFrameAdapter(TaskAdapter):
         out = net(**_extract_net_input(batch))
         criterion = self._criterion_for(phase, targets)
         result = criterion(
-            out["predictions"], _extract_groundtruth(batch), out.get("padding_mask")
+            out["predictions"],
+            _extract_groundtruth(batch),
+            out.get("padding_mask"),
+            layout=out.get("layout"),
         )
         assert isinstance(result, tuple)
         return result
@@ -143,9 +173,12 @@ class MaskedFrameAdapter(TaskAdapter):
         results: dict[str, torch.Tensor] = {}
         for target in targets:
             pred = predictions[target]
-            if pred.ndim == 3:
+            layout = out.get("layout")
+            if pred.ndim == 3 or (
+                isinstance(layout, BatchLayout) and layout.packed and pred.ndim == 2
+            ):
                 pred = pred[..., 0]
-            collapsed = masked_temporal_mean(pred, padding_mask)
+            collapsed = masked_temporal_mean(pred, padding_mask, layout=layout)
             results[target] = self._denormalize(target, collapsed)
         return results
 
@@ -181,7 +214,10 @@ class HybridSSIRAdapter(MaskedFrameAdapter):
             if target in predictions:
                 predictions[target] = self._denormalize(target, predictions[target])
         return self.ssir_eval(
-            predictions, _extract_groundtruth(batch), out.get("padding_mask")
+            predictions,
+            _extract_groundtruth(batch),
+            out.get("padding_mask"),
+            layout=out.get("layout"),
         )
 
 
@@ -223,10 +259,11 @@ class GaussianNLLAdapter(TaskAdapter):
     ) -> dict[str, torch.Tensor]:
         means, vars_ = self._forward_mean_var(net, batch, targets)
         gt_map = _extract_groundtruth(batch)
-        return {
+        losses = {
             target: self.nll_loss(means[target], gt_map[target].float(), vars_[target])
             for target in targets
         }
+        return _scale_utterance_losses(batch, losses)
 
     def eval_metrics(
         self,
@@ -306,10 +343,16 @@ class UtterancePointAdapter(TaskAdapter):
     ) -> dict[str, torch.Tensor]:
         preds = self._forward_predictions(net, batch, targets)
         gt_map = _extract_groundtruth(batch)
-        return {
+        if batch.get("dynamic_batch") and self.loss_type == "rmse":
+            return {
+                target: distributed_rmse(preds[target], gt_map[target].float())
+                for target in targets
+            }
+        losses = {
             target: self._compute_loss(preds[target], gt_map[target].float())
             for target in targets
         }
+        return _scale_utterance_losses(batch, losses)
 
     def eval_metrics(
         self,

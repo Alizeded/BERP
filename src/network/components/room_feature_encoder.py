@@ -2,6 +2,7 @@ import numpy as np
 import torch.nn as nn
 import torch.nn.functional as F
 
+from src.data.batch_layout import BatchLayout
 from src.network.components.positional_encoding import RelPosEncoding
 from src.network.components.room_encoder_layer import (
     RelPositionMultiHeadedAttention,
@@ -108,7 +109,7 @@ class RoomFeatureEncoder(nn.Module):
 
         self.apply(init_bert_params)
 
-    def forward(self, x, padding_mask=None):
+    def forward(self, x, padding_mask=None, layout: BatchLayout | None = None):
         """Forward pass for the Room Feature Encoder Module
 
         Args:
@@ -119,7 +120,14 @@ class RoomFeatureEncoder(nn.Module):
             x (torch.Tensor): encoded features. Shape: B x T x C
         """
 
-        # B X T X C here
+        if layout is None:
+            layout = BatchLayout.from_padding_mask(padding_mask, x.shape[0], x.shape[1])
+        # Non-XPOS legacy attention implementations still use padded rows.
+        if layout.packed and self.pos_enc_type != "xpos":
+            return layout.pack(
+                self.forward(layout.unpack(x), layout=layout.as_padded())
+            )
+        padding_mask = layout.optional_padding_mask(x.device)
         position_emb = None
         if self.pos_enc_type == "rel_pos":
             position_emb = self.embed_positions(x)
@@ -136,6 +144,7 @@ class RoomFeatureEncoder(nn.Module):
                     x,
                     padding_mask=padding_mask,
                     pos_emb=position_emb,
+                    layout=layout,
                 )
 
         return x  # B X T X C

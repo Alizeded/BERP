@@ -1,6 +1,7 @@
 import os
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from functools import partial
 from typing import Any
 
 import pandas as pd
@@ -8,8 +9,11 @@ import torch
 from lightning import LightningDataModule
 from torch.utils.data import DataLoader, Sampler, WeightedRandomSampler
 
-from src.data.audio_features import build_feature_extractor, collate_audio_features
+from src.data.audio_features import build_feature_extractor
+from src.data.collators import collate_audio
 from src.data.reverb_dataset import ReverbSpeechDataset
+from src.training.lightning import evaluation_sampler, train_batch_sampler
+from src.training.samplers import BatchingConfig
 
 CANONICAL_E2E_TARGETS: tuple[str, ...] = (
     "sti",
@@ -134,6 +138,8 @@ class ReverbSpeechDataModule(LightningDataModule):
         shuffle: bool = True,
         num_workers: int | None = (os.cpu_count() or 1) - 1,
         pin_memory: bool = False,
+        batching: Mapping[str, Any] | None = None,
+        collation: str = "padded",
     ) -> None:
         super().__init__()
         if not sources:
@@ -170,6 +176,10 @@ class ReverbSpeechDataModule(LightningDataModule):
         self.shuffle = shuffle
         self.num_workers = resolved_workers
         self.pin_memory = pin_memory
+        self.batching = BatchingConfig(**dict(batching or {}))
+        if collation not in ("padded", "packed"):
+            raise ValueError(f"Unknown collation mode: {collation}")
+        self.packed = collation == "packed"
 
         self.feature_extractor = build_feature_extractor(
             feat_type=feat_type,
@@ -245,6 +255,8 @@ class ReverbSpeechDataModule(LightningDataModule):
             feature_extractor=self.feature_extractor,
             norm_amplitude=self.norm_amplitude,
             normalization=self.normalization,
+            max_sample_len=self.max_sample_len,
+            hop_length=self.hop_length,
         )
         return dataset, domains
 
@@ -265,23 +277,28 @@ class ReverbSpeechDataModule(LightningDataModule):
             elif split == "predict" and self.data_predict is None:
                 self.data_predict, _ = self._build_dataset("predict")
 
-    def collate_fn(self, batch: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    def collate_fn(
+        self, batch: Sequence[dict[str, Any]], *, dynamic_batch: bool = False
+    ) -> dict[str, Any]:
         """Pad/crop a batch of audio features and stack canonical target tensors."""
         sources = [sample["feat"] for sample in batch]
-        collated_feats, padding_mask = collate_audio_features(
+        collated_feats, layout = collate_audio(
             sources=sources,
             max_sample_len=self.max_sample_len,
             hop_length=self.hop_length,
             has_feature_extractor=self.feature_extractor is not None,
+            packed=self.packed,
         )
         groundtruth = {
             target: torch.stack([sample["targets"][target] for sample in batch])
             for target in self.targets
         }
         return {
+            "dynamic_batch": dynamic_batch,
             "net_input": {
                 "source": collated_feats,
-                "padding_mask": padding_mask,
+                "padding_mask": None if layout.packed else layout.padding_mask(),
+                "layout": layout,
             },
             "groundtruth": groundtruth,
         }
@@ -309,10 +326,29 @@ class ReverbSpeechDataModule(LightningDataModule):
                 "Train dataset is not initialized; call setup('fit') and configure a 'train' manifest."
             )
 
-        sampler: WeightedRandomSampler | None = None
+        weights: list[float] | None = None
         if self.weighted_sampling and len(set(self.train_domains)) > 1:
             counts = Counter(self.train_domains)
             weights = [1.0 / counts[domain_id] for domain_id in self.train_domains]
+        if self.batching.dynamic:
+            return DataLoader(
+                self.data_train,
+                batch_sampler=train_batch_sampler(
+                    self.data_train.sizes,
+                    self.batching,
+                    batch_size=self.batch_size,
+                    packed=self.packed,
+                    shuffle=self.shuffle,
+                    trainer=self.trainer,
+                    weights=weights,
+                    replacement=self.replacement,
+                ),
+                collate_fn=partial(self.collate_fn, dynamic_batch=True),
+                num_workers=self.num_workers,
+                pin_memory=self.pin_memory,
+            )
+        sampler: WeightedRandomSampler | None = None
+        if weights is not None:
             sampler = WeightedRandomSampler(
                 weights=weights,
                 num_samples=len(weights),
@@ -330,14 +366,22 @@ class ReverbSpeechDataModule(LightningDataModule):
             raise RuntimeError(
                 "Validation dataset is not initialized; call setup('fit'|'validate') and configure a 'val' manifest."
             )
-        return self._make_dataloader(self.data_val, shuffle=False)
+        return self._make_dataloader(
+            self.data_val,
+            shuffle=False,
+            sampler=evaluation_sampler(self.data_val, self.batching, self.trainer),
+        )
 
     def test_dataloader(self) -> DataLoader[dict[str, Any]]:
         if self.data_test is None:
             raise RuntimeError(
                 "Test dataset is not initialized; call setup('test') and configure a 'test' manifest."
             )
-        return self._make_dataloader(self.data_test, shuffle=False)
+        return self._make_dataloader(
+            self.data_test,
+            shuffle=False,
+            sampler=evaluation_sampler(self.data_test, self.batching, self.trainer),
+        )
 
     def predict_dataloader(self) -> DataLoader[dict[str, Any]]:
         dataset = self.data_predict if self.data_predict is not None else self.data_test
@@ -345,4 +389,10 @@ class ReverbSpeechDataModule(LightningDataModule):
             raise RuntimeError(
                 "Predict dataset is not initialized; call setup('predict'|'test') and configure a 'predict' or 'test' manifest."
             )
-        return self._make_dataloader(dataset, shuffle=False)
+        return self._make_dataloader(
+            dataset,
+            shuffle=False,
+            sampler=evaluation_sampler(
+                dataset, self.batching, self.trainer, predict=True
+            ),
+        )

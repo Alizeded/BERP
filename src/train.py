@@ -11,6 +11,7 @@ from omegaconf import DictConfig
 rootutils.setup_root(__file__, indicator=".project-root", pythonpath=True)
 
 from src import utils  # noqa: E402
+from src.training.lightning import trainer_batching_kwargs  # noqa: E402
 
 log = utils.get_pylogger(__name__)
 
@@ -39,6 +40,9 @@ def build_task_objects(
     trainer_kwargs: dict[str, Any] = {"logger": logger}
     if include_callbacks:
         trainer_kwargs["callbacks"] = callbacks
+    trainer_kwargs.update(
+        trainer_batching_kwargs(getattr(datamodule, "batching", None))
+    )
     trainer: Trainer = hydra.utils.instantiate(cfg.trainer, **trainer_kwargs)
 
     object_dict: dict[str, Any] = {
@@ -65,7 +69,7 @@ def train(cfg: DictConfig) -> tuple[dict[str, Any], dict[str, Any]]:
     :param cfg: A DictConfig configuration composed by Hydra.
     :return: A tuple of merged metrics and instantiated objects.
     """
-    if cfg.get("seed"):
+    if cfg.get("seed") is not None:
         L.seed_everything(cfg.seed, workers=True)
 
     object_dict = build_task_objects(cfg, include_callbacks=True)

@@ -1,11 +1,17 @@
 from collections.abc import Sequence
+from functools import cached_property
 from typing import Any
 
 import torch
 import torch.nn as nn
 from torch.utils.data import Dataset
 
-from src.data.audio_features import load_audio, post_process_features
+from src.data.audio_features import (
+    audio_feature_length,
+    audio_num_samples,
+    load_audio,
+    post_process_features,
+)
 
 
 class MixedSpeechDataset(Dataset[dict[str, Any]]):
@@ -17,6 +23,8 @@ class MixedSpeechDataset(Dataset[dict[str, Any]]):
         label: Sequence[str],
         feature_extractor: nn.Module | None = None,
         normalization: bool = False,
+        max_sample_len: int = 320000,
+        hop_length: int = 256,
     ) -> None:
         super().__init__()
         if len(feat) != len(label):
@@ -27,9 +35,27 @@ class MixedSpeechDataset(Dataset[dict[str, Any]]):
         self.label = list(label)
         self.feature_extractor = feature_extractor
         self.normalization = normalization
+        self.max_sample_len = max_sample_len
+        self.hop_length = hop_length
 
     def __len__(self) -> int:
         return len(self.feat)
+
+    @cached_property
+    def sizes(self) -> tuple[int, ...]:
+        """Length metadata for dynamic batching, respecting frame label truncation."""
+        lengths = []
+        for path, label_path in zip(self.feat, self.label, strict=True):
+            label = torch.load(label_path, weights_only=True, map_location="cpu")
+            lengths.append(
+                audio_feature_length(
+                    min(audio_num_samples(path), label.shape[-1]),
+                    max_sample_len=self.max_sample_len,
+                    hop_length=self.hop_length,
+                    has_feature_extractor=self.feature_extractor is not None,
+                )
+            )
+        return tuple(lengths)
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
         feat, _ = load_audio(self.feat[idx])

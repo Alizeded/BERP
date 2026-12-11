@@ -3,9 +3,15 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import xformers.ops as xops  # type: ignore[import]
+
+try:
+    import xformers.ops as xops  # type: ignore[import]
+except ImportError:
+    xops = None  # type: ignore[assignment]
 from einops import rearrange
 from torch import Tensor
+
+from src.data.batch_layout import BatchLayout
 
 from . import positional_encoding as _positional_encoding
 from .positional_encoding import (
@@ -281,6 +287,55 @@ class XposMultiHeadedAttention(nn.Module):
 
         return attn, attn_weights
 
+    def _packed_attention(
+        self, query: Tensor, key: Tensor, value: Tensor, layout: BatchLayout
+    ) -> Tensor:
+        q = self.w_q(query).reshape(-1, self.num_heads, self.head_dim)
+        k = self.w_k(key).reshape(-1, self.num_heads, self.head_dim)
+        v = self.w_v(value).reshape(-1, self.num_heads, self.head_dim)
+        if self.xpos is not None:
+            q = self.xpos.forward_packed(q, layout)
+            k = self.xpos.forward_packed(k, layout, downscale=True)
+        dropout = self.dropout if self.training else 0.0
+        # A block-diagonal kernel avoids both padding and a dense N x N mask.
+        attended = None
+        if xops is not None and q.is_cuda and layout.num_elements:
+            try:
+                bias = xops.fmha.BlockDiagonalMask.from_seqlens(
+                    [n for n in layout.seq_lens if n], device=q.device
+                )
+                attended = xops.memory_efficient_attention(
+                    q.unsqueeze(0),
+                    k.unsqueeze(0),
+                    v.unsqueeze(0),
+                    attn_bias=bias,
+                    p=dropout,
+                ).squeeze(0)
+            except NotImplementedError:
+                # Unsupported hardware/dtype: portable segmented SDPA.
+                pass
+        if attended is None:
+            chunks = []
+            for start, stop in zip(
+                layout.offsets[:-1], layout.offsets[1:], strict=True
+            ):
+                if start == stop:
+                    continue
+                parts = [
+                    tensor[start:stop].transpose(0, 1).unsqueeze(0)
+                    for tensor in (q, k, v)
+                ]
+                chunks.append(
+                    F.scaled_dot_product_attention(*parts, dropout_p=dropout)
+                    .squeeze(0)
+                    .transpose(0, 1)
+                )
+            attended = torch.cat(chunks, dim=0) if chunks else q
+        attended = attended.reshape(-1, self.embed_dim)
+        if self.inner_attn_ln is not None:
+            attended = self.inner_attn_ln(attended)
+        return self.out_proj(attended)
+
     def forward(
         self,
         query: Tensor,
@@ -289,6 +344,7 @@ class XposMultiHeadedAttention(nn.Module):
         key_padding_mask: Tensor | None,
         attn_mask: Tensor | None = None,
         offset=0,
+        layout: BatchLayout | None = None,
     ):
         """Forward pass.
 
@@ -302,6 +358,8 @@ class XposMultiHeadedAttention(nn.Module):
         Returns:
             attn: attention output, [B, T, C]
         """
+        if layout is not None and layout.packed:
+            return self._packed_attention(query, key, value, layout)
         bsz, tgt_len, embed_dim = query.size()
         src_len = tgt_len
         assert embed_dim == self.embed_dim, f"query dim {embed_dim} != {self.embed_dim}"
@@ -541,6 +599,8 @@ class RelPositionMultiHeadedAttention(nn.Module):
         attn_mask: Tensor | None = None,
         softmax_scale: float | None = None,
     ) -> Tensor:
+        if xops is None:
+            raise RuntimeError("Relative-position attention requires xformers")
         if key_padding_mask is not None:
             # [btz, kv_seq_len] -> [btz, 1, 1, kv_seq_len]
             mask = key_padding_mask[:, None, None, :]

@@ -1,6 +1,10 @@
 import torch
+import torch.distributed as dist
 import torch.nn as nn
+import torch.nn.functional as F
 from torch import Tensor
+
+from src.data.batch_layout import BatchLayout
 
 from .multiheaded_attention import (
     ConditionalMultiHeadedAttention,
@@ -131,9 +135,40 @@ class ConvBlock(nn.Module):
             nn.Dropout(dropout_prob),
         )
 
-    def forward(self, x: Tensor) -> Tensor:
-        x = self.conv(x)
-        return x.transpose(1, 2)
+    def forward(self, x: Tensor, layout: BatchLayout | None = None) -> Tensor:
+        if layout is None:
+            return self.conv(x).transpose(1, 2)
+        padded = layout.to_padded(x)
+        # LN, pointwise projection, GLU, then clear invalid positions before DWConv.
+        hidden = self.conv[:4](padded).transpose(1, 2)
+        hidden = layout.zero_padding(hidden).transpose(1, 2)
+        hidden = self.conv[4](hidden).transpose(1, 2)
+        # Normalize only valid frames, identically in either representation.
+        valid = layout.pack(hidden)
+        norm = self.conv[5]
+        assert isinstance(norm, (nn.BatchNorm1d, nn.SyncBatchNorm))
+        synchronized = (
+            isinstance(norm, nn.SyncBatchNorm)
+            and dist.is_initialized()
+            and dist.get_world_size(norm.process_group) > 1
+        )
+        if norm.training and valid.shape[0] == 1 and not synchronized:
+            # A singleton has no variance estimate; use the existing running
+            # statistics without updating them. Other batches train normally.
+            valid = F.batch_norm(
+                valid,
+                norm.running_mean,
+                norm.running_var,
+                norm.weight,
+                norm.bias,
+                training=False,
+                eps=norm.eps,
+            )
+        else:
+            valid = norm(valid)
+        hidden = layout.unpack(valid).transpose(1, 2)
+        hidden = self.conv[6:](hidden).transpose(1, 2)
+        return layout.from_padded(layout.zero_padding(hidden))
 
 
 class PosWiseFeedForwardModule(nn.Module):
@@ -392,6 +427,7 @@ class RoomFeatureEncoderLayer(nn.Module):
         x: Tensor,
         padding_mask: Tensor | None,
         pos_emb: Tensor | None = None,
+        layout: BatchLayout | None = None,
     ) -> Tensor:
         """forward pass of RoomFeatureEncoderLayer
 
@@ -413,12 +449,16 @@ class RoomFeatureEncoderLayer(nn.Module):
                 pos_embed=pos_emb,
                 key_padding_mask=padding_mask,
             )
+        elif self.pos_enc_type == "xpos":
+            x = self.self_attn(
+                x=x, key=x, value=x, key_padding_mask=padding_mask, layout=layout
+            )
         else:
             x = self.self_attn(x=x, key=x, value=x, key_padding_mask=padding_mask)
 
-        x = self.conv_module(x=x)
+        x = self.conv_module(x=x, layout=layout)
 
         x = self.ffn2(x=x)
 
         x = self.final_layer_norm(input=x)
-        return x
+        return layout.zero_padding(x) if layout is not None and not layout.packed else x
