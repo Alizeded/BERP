@@ -6,6 +6,16 @@ from torch import Tensor, nn
 
 from src.data.batch_layout import BatchLayout
 
+DEFAULT_CONV_FEATURE_LAYERS: tuple[tuple[int, int, int], ...] = (
+    (512, 10, 4),
+    (512, 3, 2),
+    (512, 3, 2),
+    (512, 3, 2),
+    (512, 3, 2),
+    (512, 2, 2),
+    (512, 2, 2),
+)
+
 
 def conv_lengths(
     lengths: tuple[int, ...],

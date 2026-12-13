@@ -5,7 +5,10 @@ import torch
 import torch.nn as nn
 
 from src.data.batch_layout import BatchLayout
-from src.network.components.audio_layout import prepare_audio_features
+from src.network.components.audio_layout import (
+    DEFAULT_CONV_FEATURE_LAYERS,
+    prepare_audio_features,
+)
 from src.network.components.conv_prenet import ConvFeatureExtractionModel
 from src.network.components.parametric_predictor import ParametricPredictor
 from src.network.components.room_feature_encoder import RoomFeatureEncoder
@@ -31,16 +34,6 @@ SUPPORTED_FEAT_TYPES: tuple[str, ...] = (
     "mel",
     "mfcc",
     "spectrogram",
-)
-
-DEFAULT_CONV_FEATURE_LAYERS: tuple[tuple[int, int, int], ...] = (
-    (512, 10, 4),
-    (512, 3, 2),
-    (512, 3, 2),
-    (512, 3, 2),
-    (512, 3, 2),
-    (512, 2, 2),
-    (512, 2, 2),
 )
 
 

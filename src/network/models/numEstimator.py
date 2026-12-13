@@ -6,7 +6,10 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from src.data.batch_layout import BatchLayout
-from src.network.components.audio_layout import prepare_audio_features
+from src.network.components.audio_layout import (
+    DEFAULT_CONV_FEATURE_LAYERS,
+    prepare_audio_features,
+)
 from src.network.components.conv_prenet import ConvFeatureExtractionModel
 from src.network.components.room_feature_encoder import RoomFeatureEncoder
 
@@ -41,15 +44,7 @@ class NumOccEstimator(nn.Module):
                 ``mel``, ``mfcc``, or ``spectrogram``).
         """
         if conv_feature_layers is None:
-            conv_feature_layers = [
-                (512, 10, 4),
-                (512, 3, 2),
-                (512, 3, 2),
-                (512, 3, 2),
-                (512, 3, 2),
-                (512, 2, 2),
-                (512, 2, 2),
-            ]
+            conv_feature_layers = DEFAULT_CONV_FEATURE_LAYERS
         super().__init__()
 
         self.feature_extractor: ConvFeatureExtractionModel | None = None

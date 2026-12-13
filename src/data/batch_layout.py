@@ -138,18 +138,19 @@ class BatchLayout:
             return rows
         return rows.index_select(0, self.padded_indices(x.device))
 
-    def unpack(self, x: Tensor) -> Tensor:
-        """Scatter a packed tensor into zero-padded rows."""
+    def unpack(self, x: Tensor, pad_value: float | int = 0) -> Tensor:
+        """Scatter a packed tensor into padded rows filled with `pad_value`."""
         if x.shape[0] != self.num_elements:
             raise ValueError("Packed tensor length does not match BatchLayout")
         if self.num_elements == self.batch_size * self.max_seq_len:
             return x.reshape(self.batch_size, self.max_seq_len, *x.shape[1:])
-        flat = x.new_zeros((self.batch_size * self.max_seq_len, *x.shape[1:]))
+        shape = (self.batch_size * self.max_seq_len, *x.shape[1:])
+        flat = x.new_zeros(shape) if pad_value == 0 else x.new_full(shape, pad_value)
         flat.index_copy_(0, self.padded_indices(x.device), x)
         return flat.reshape(self.batch_size, self.max_seq_len, *x.shape[1:])
 
-    def to_padded(self, x: Tensor) -> Tensor:
-        return self.unpack(x) if self.packed else x
+    def to_padded(self, x: Tensor, pad_value: float | int = 0) -> Tensor:
+        return self.unpack(x, pad_value=pad_value) if self.packed else x
 
     def from_padded(self, x: Tensor) -> Tensor:
         return self.pack(x) if self.packed else x

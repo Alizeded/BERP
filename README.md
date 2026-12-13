@@ -152,20 +152,42 @@ uv run python src/inference.py model=num_estimator data=mixed_speech ckpt_path=/
 
 More details about evaluation and inference options can be found in `configs/eval.yaml` and `configs/inference.yaml`.
 
-## Weights are also available, you can download the weights from the following link:
+## Pretrained weights
+
+Pretrained weights are hosted publicly on Hugging Face: **[`alz00/BERP`](https://huggingface.co/alz00/BERP)** (clean weights-only PyTorch Lightning `.ckpt` files with canonical `state_dict` keys, `weights_only=True` compatible, and integrity checksums in `SHA256SUMS.txt`).
+
+| File | Module | Featurizer | Epoch | Hydra Preset |
+|---|---|---|---:|---|
+| `unified/berp_unified_mfcc.ckpt` | Unified (10 params) | `mfcc` | 249 | `model=berp_e2e data=reverb_e2e_mixreal model.net.feat_type=mfcc data.feat_type=mfcc` |
+| `unified/berp_unified_mel.ckpt` | Unified (10 params) | `mel` | 259 | `model=berp_e2e data=reverb_e2e_mixreal model.net.feat_type=mel data.feat_type=mel` |
+| `unified/berp_unified_gammatone.ckpt` | Unified (10 params) | `gammatone` | 259 | `model=berp_e2e data=reverb_e2e_mixreal model.net.feat_type=gammatone data.feat_type=gammatone` |
+| `unified/berp_unified_spectrogram.ckpt` | Unified (10 params) | `spectrogram` | 279 | `model=berp_e2e data=reverb_e2e_mixreal model.net.feat_type=spectrogram data.feat_type=spectrogram` |
+| `occupancy/berp_occupancy_mfcc.ckpt` | Occupancy (18 classes) | `mfcc` | 39 | `model=num_estimator data=mixed_speech model.net.feat_type=mfcc data.feat_type=mfcc` |
+| `occupancy/berp_occupancy_mel.ckpt` | Occupancy (18 classes) | `mel` | 29 | `model=num_estimator data=mixed_speech model.net.feat_type=mel data.feat_type=mel` |
+| `occupancy/berp_occupancy_gammatone.ckpt` | Occupancy (18 classes) | `gammatone` | 49 | `model=num_estimator data=mixed_speech model.net.feat_type=gammatone data.feat_type=gammatone` |
+| `occupancy/berp_occupancy_spectrogram.ckpt` | Occupancy (18 classes) | `spectrogram` | 29 | `model=num_estimator data=mixed_speech model.net.feat_type=spectrogram data.feat_type=spectrogram` |
 
 ```bash
-# you can copy & paste the following cloud storage link to your browser
-# unified module with four types of featurizers
-https://jstorage.box.com/s/3164ikshkfml1apsb1diva4h3s7bhmww
+# Download all checkpoints via Hugging Face CLI
+hf download alz00/BERP --local-dir checkpoints/
 
-# occupancy module with four types of featurizers
-https://jstorage.box.com/s/x6ac1z6n982jftb6jsnrqqazxn3iscx
+# Or download a single checkpoint
+hf download alz00/BERP unified/berp_unified_mfcc.ckpt --local-dir checkpoints/
+
+# Evaluate the downloaded checkpoint
+uv run python src/eval.py model=berp_e2e data=reverb_e2e_mixreal \
+    model.net.feat_type=mfcc data.feat_type=mfcc \
+    ckpt_path=checkpoints/unified/berp_unified_mfcc.ckpt
 ```
 
-After obtaining the weights, please check the `eval.yaml` or `inference.yaml` in the `configs` directory to put the weights in the correct path for the evaluation or inference.
+```python
+from huggingface_hub import hf_hub_download
 
-PS2: We have checked the validity of the download link, there should be no problem with the download link. We are working on migrating the dataset to the hugginggface dataset hub. Please stay tuned.
+ckpt_path = hf_hub_download(
+    repo_id="alz00/BERP",
+    filename="unified/berp_unified_mfcc.ckpt",
+)
+```
 
 ## License
 
