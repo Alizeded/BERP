@@ -128,7 +128,9 @@ PS2: Hemos verificado la validez del enlace de descarga, no debería haber ning�
 
 ## Licencia
 
-Este proyecto está licenciado bajo la Licencia GPL-3.0 - consulta el archivo [LICENSE](LICENSE) para más detalles.
+BERP se distribuye bajo la [Licencia Pública General Affero de GNU, versión 3 o posterior](LICENSE) (`AGPL-3.0-or-later`).
+
+El código de terceros conserva sus licencias originales. Consulta los [avisos de terceros](THIRD_PARTY_NOTICES.txt).
 
 ## Agradecimientos
 

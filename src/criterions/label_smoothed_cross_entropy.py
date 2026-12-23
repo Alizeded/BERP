@@ -1,8 +1,8 @@
 # adapted from fairseq
 # Copyright (c) Facebook, Inc. and its affiliates.
 #
-# This source code is licensed under the MIT license found in the
-# LICENSE file in the root directory of this source tree.
+# The original fairseq code is licensed under the MIT License.
+# See THIRD_PARTY_NOTICES.txt in the repository root.
 
 import torch
 from sklearn.metrics import accuracy_score, f1_score

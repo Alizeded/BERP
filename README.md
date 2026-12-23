@@ -191,7 +191,9 @@ ckpt_path = hf_hub_download(
 
 ## License
 
-This project is licensed under the GPL-3.0 License - see the [LICENSE](LICENSE) file for details.
+BERP is licensed under the [GNU Affero General Public License, version 3 or later](LICENSE) (`AGPL-3.0-or-later`).
+
+Third-party code retains its original licenses. See [Third-party notices](THIRD_PARTY_NOTICES.txt).
 
 ## Acknowledgments
 
